@@ -366,6 +366,23 @@ class LiteDeviceTests(unittest.TestCase):
         self.assertIn('restored laptop', self.run_ccfleet('devices', 'restore', 'laptop').stdout)
         self.assertIn('laptop', self.run_ccfleet('devices').stdout)
 
+    def test_lite_knows_what_the_other_machines_decided(self):
+        """It has none of their files on disk, so it has to look in the repo."""
+        self.join('--lite')
+        seed = self.root / 'seed'
+        self.git('pull', '-q', str(self.hub), 'main', cwd=seed)
+        (seed / 'devices/server2/meta.json').write_text(json.dumps({'deviceId': 'server2', 'deviceName': 'Old Box', 'schemaVersion': 3, 'lastSync': 'a'}))
+        (seed / 'devices/laptop/removed.json').write_text(json.dumps(
+            {'server2': {'number': 7, 'removed': True, 'at': '2099-01-01T00:00:00Z', 'lastSync': 'a'}}))
+        for args in (('add', '-A'), ('commit', '-qm', 'laptop retires server2'), ('push', '-q', str(self.hub), 'HEAD:main')):
+            self.git(*args, cwd=seed)
+        done = self.run_ccfleet('devices', 'restore', 'Old Box')        # known by its shown name, never pulled before
+        self.assertEqual(done.returncode, 0, done.stdout)
+        self.assertIn('restored Old Box (devices/server2)', done.stdout)
+        self.assertEqual(self.kept(), ['server', 'server.guest'], 'still only its own on disk')
+        self.assertEqual(json.loads(self.git('show', 'main:devices/server/removed.json', cwd=self.hub))['server2']['number'], 8)
+        self.assertIn('laptop, server, server.guest', self.run_ccfleet('devices', 'remove', 'nobody').stdout)
+
     def test_running_setup_again_keeps_the_schedule(self):
         self.join('--full')
         self.assertIn('by hand', self.run_ccfleet('setup', '--yes').stdout)
@@ -501,44 +518,86 @@ class RetiredDeviceTests(unittest.TestCase):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps(value))
 
-    def note(self, writer, at, removed, device='old'):
-        self.write(writer, 'removed.json', {device: {'at': at, 'removed': removed}})
+    def note(self, writer, number, removed, synced='2026-06-01T00:00:00Z', at='2026-07-01T00:00:00Z'):
+        self.write(writer, 'removed.json', {'old': {'number': number, 'at': at, 'removed': removed, 'lastSync': synced}})
 
     def removed(self):
         return app.removed_devices(str(self.data))
 
-    def test_the_newest_word_counts_whoever_says_it(self):
-        self.note('one', '2026-07-01T00:00:00Z', True)
+    def mark(self, writer, removed, now):
+        """What `devices remove` or `restore` writes on a machine whose clock says `now`."""
+        with patch.object(app, 'sync_lock_path', return_value=str(self.data / 'lock')), patch.object(app, 'commit_devices') as commit, \
+                patch.object(app, 'read_health', return_value={}), patch.object(app, 'write_health'), \
+                patch.object(app, 'has_remote', return_value=False), patch.object(app, 'now_iso', return_value=now):
+            app.mark_devices({'deviceId': writer}, str(self.data), ['old'], removed)
+        return commit.called
+
+    def test_the_last_decision_counts_whatever_the_clocks_say(self):
+        self.assertTrue(self.mark('one', True, '2099-01-01T00:00:00Z'))
         self.assertEqual(self.removed(), {'old'})
-        self.note('two', '2026-07-02T00:00:00Z', False)
+        self.assertTrue(self.mark('two', False, '2001-01-01T00:00:00Z'))
         self.assertEqual(self.removed(), set())
-        self.note('one', '2026-07-03T00:00:00Z', True)
+        self.assertTrue(self.mark('one', True, '2000-01-01T00:00:00Z'))
+        self.assertEqual(self.removed(), {'old'})
+        self.assertFalse(self.mark('two', True, '2026-01-01T00:00:00Z'), 'it is removed already, so nothing is written')
+
+    def test_a_device_that_syncs_again_is_back_whatever_the_clocks_say(self):
+        for remover, device in (('2026-07-01T00:00:00Z', '2026-07-01T00:00:01Z'), ('2099-01-01T00:00:00Z', '2026-07-01T00:00:00Z'),
+                                ('2026-07-01T00:00:00Z', '2026-05-01T00:00:00Z')):
+            with self.subTest(remover=remover, device=device):
+                self.write('one', 'removed.json', {})
+                self.write('old', 'meta.json', {'lastSync': '2026-06-01T00:00:00Z'})
+                self.assertTrue(self.mark('one', True, remover))
+                self.assertEqual(self.removed(), {'old'})
+                self.write('old', 'meta.json', {'lastSync': device})
+                self.assertEqual(self.removed(), set())
+
+    def test_two_decisions_at_once_give_every_machine_the_same_answer(self):
+        self.note('one', 1, True, at='2026-07-01T00:00:00Z')
+        self.note('two', 1, False, at='2026-07-01T00:00:05Z')
+        self.assertEqual(self.removed(), set())
+        self.note('two', 1, False, at='2026-07-01T00:00:00Z')
         self.assertEqual(self.removed(), {'old'})
 
-    def test_a_device_that_syncs_again_is_back(self):
-        self.note('one', '2026-07-01T00:00:00Z', True)
-        self.write('old', 'meta.json', {'lastSync': '2026-07-01T00:00:01Z'})
-        self.assertEqual(self.removed(), set())
-
-    def test_damaged_notes_hide_nothing(self):
-        for strange in ([], 'x', {'old': True}, {'old': {'at': 5, 'removed': True}}, {'old': {'at': '2026-07-01T00:00:00Z', 'removed': 'yes'}}):
+    def test_damaged_notes_hide_nothing_and_block_nothing(self):
+        good = {'number': 3, 'at': 'yesterday', 'removed': True, 'lastSync': '2026-06-01T00:00:00Z'}
+        for strange in ([], 'x', {'old': True}, {'old': dict(good, number='9')}, {'old': dict(good, number=True)},
+                        {'old': dict(good, removed='yes')}, {'old': dict(good, lastSync=None)}):
             self.write('one', 'removed.json', strange)
             self.assertEqual(self.removed(), set(), strange)
-        (self.data / 'devices/one/removed.json').write_text('{"old": ')
+        for text in ('{"old": ', '[' * 200000):
+            (self.data / 'devices/one/removed.json').write_text(text)
+            self.assertEqual(self.removed(), set())
+        self.write('one', 'removed.json', {'old': good})
+        self.assertEqual(self.removed(), {'old'})
+        self.mark('two', False, '2026-07-01T00:00:00Z')
         self.assertEqual(self.removed(), set())
 
-    def test_restoring_works_although_another_clock_is_ahead(self):
-        self.note('two', '2099-01-01T00:00:00Z', True)
-        with patch.object(app, 'sync_lock_path', return_value=str(self.data / 'lock')), patch.object(app, 'commit_devices'), \
-                patch.object(app, 'read_health', return_value={}), patch.object(app, 'write_health'), patch.object(app, 'has_remote', return_value=False):
-            app.mark_devices({'deviceId': 'one'}, str(self.data), ['old'], False)
-        self.assertEqual(self.removed(), set())
+    def test_a_name_that_fits_two_devices_is_never_guessed(self):
+        self.write('two', 'meta.json', {'lastSync': '2026-06-01T00:00:00Z', 'deviceName': 'old'})
+        self.write('old', 'meta.json', {'lastSync': '2026-06-01T00:00:00Z', 'deviceName': 'attic'})
+        config = {'deviceId': 'one', 'deviceName': 'desk'}
+        with patch.object(app, 'mark_devices', return_value='') as mark, patch.object(app, 'info') as info, \
+                patch.object(app, 'has_remote', return_value=False):
+            with self.assertRaisesRegex(ValueError, r'devices/old \(shown as attic\), devices/two \(shown as old\)'):
+                app.change_device_list(config, str(self.data), ['old'], True)
+            mark.assert_not_called()
+            app.change_device_list(config, str(self.data), ['devices/two', 'attic', 'attic'], True)
+            self.assertEqual(mark.call_args[0][2], ['two', 'old'])
+            self.assertIn('old (devices/two), attic (devices/old)', info.call_args[0][0])
+            with self.assertRaisesRegex(ValueError, 'desk .devices/one. is this machine'):
+                app.change_device_list(config, str(self.data), ['desk'], True)
+
+    def test_a_machine_never_calls_itself_removed(self):
+        self.note('one', 1, True)
+        self.assertEqual([d['removed'] for d in app.device_list({'deviceId': 'old'}, str(self.data))], [False] * 3)
+        self.assertEqual([d['deviceId'] for d in app.device_list({'deviceId': 'one'}, str(self.data)) if d['removed']], ['old'])
 
     def test_the_mark_appears_after_twenty_quiet_days_and_never_for_retired_ones(self):
         synced = datetime(2026, 6, 1, tzinfo=timezone.utc)
         self.assertEqual(app.stale_devices(str(self.data), synced + timedelta(days=19, hours=23)), [])
         self.assertEqual(app.stale_devices(str(self.data), synced + timedelta(days=20)), ['old', 'one', 'two'])
-        self.note('one', '2026-06-10T00:00:00Z', True)
+        self.note('one', 1, True)
         self.assertEqual(app.stale_devices(str(self.data), synced + timedelta(days=20)), ['one', 'two'])
 
 

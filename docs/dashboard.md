@@ -64,6 +64,9 @@ list by itself.
 `x` in Devices, or `ccfleet devices --all`, also shows the removed ones. To put one back by hand,
 press `d` on it or run `ccfleet devices restore old-laptop`.
 
+If two devices have the same name, ccfleet asks which one you mean. Give the folder in your repo
+instead, such as `devices/old-laptop`.
+
 ## Colours
 
 Each model family has its maker's colour, and each model in it a slightly different

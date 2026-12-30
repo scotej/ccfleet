@@ -312,6 +312,51 @@ class DashboardTests(unittest.TestCase):
         board.selected['devices'] = 1
         self.assertEqual((board.press('d'), board.chosen), ('device', ('two', False)))
 
+    def test_no_device_is_removed_without_a_question_on_the_screen(self):
+        for cols, lines in [(cols, lines) for cols in list(range(36, 140, 4)) + [80, 200] for lines in (10, 24, 40)]:
+            with self.subTest(size=(cols, lines)):
+                screen = Screen()
+                board = screen.board
+                board.switch('devices')
+                board.press('down')
+                board.press('d')
+                screen.draw(cols, lines)
+                self.assertIn('d again removes two', screen.text()[-1])
+                self.assertEqual(board.press('d'), 'device')
+                board.status = 'Removed two'
+                screen.draw(cols, lines)
+                self.assertIn('Removed two', screen.text()[-1] + screen.text()[0] + screen.text()[1])
+                board.press('up')
+                screen.draw(cols, lines)
+                self.assertIn('q quit', screen.text()[-1], 'the keys are back')
+                board.status = 'Loading…'
+                screen.draw(cols, lines)
+                self.assertIn('q quit', screen.text()[-1], 'loading does not hide them')
+        board.press('down')
+        board.press('d')
+        screen.draw(30, 8)
+        self.assertIsNone(board.press('d'), 'too small to show anything')
+
+    def test_a_removed_device_says_so_without_colour(self):
+        screen = Screen(pixels=False, depth=0)
+        screen.board.switch('devices')
+        screen.board.rows['devices'][1]['removed'] = True
+        screen.board.press('x')
+        for cols in (60, 80, 140):
+            screen.draw(cols, 30)
+            self.assertTrue([line for line in screen.text() if 'two' in line and 'removed' in line], cols)
+
+    def test_every_key_works_in_the_demo(self):
+        screen = Screen()
+        board = screen.board
+        board.rows.update(app.demo_views(NOW))
+        for kind in KINDS:
+            board.switch(kind)
+            for key in ('d', 'down', 'd', 'd', 'x', 'd', 'enter', 'end', 'd', 'd', 'f', 't', 'c', 'o', 'esc'):
+                board.press(key)
+                screen.draw(100, 30)
+        self.assertEqual([r['stale'] for r in board.rows['devices']], [False, False, False, True])
+
     def test_terminal_answers_choose_theme_and_graphics(self):
         answers = (b'\033]10;rgb:5c5c/6161/6666\033\\\033]11;rgb:fafa/fafa/fafa\007\033[6;36;17t\033_Gi=7099;OK\033\\\033[?62c')
         with patch.object(app, 'ask_terminal', return_value=answers):
@@ -362,7 +407,8 @@ class DashboardTests(unittest.TestCase):
                 try:
                     time.sleep(.2)
                     os.execve(sys.executable, [sys.executable, str(ROOT / 'ccfleet')], dict(
-                        os.environ, HOME=home, TERM='xterm-ghostty', COLORTERM='truecolor', CCFLEET_CCUSAGE=str(engine)))
+                        os.environ, HOME=home, TERM='xterm-ghostty', COLORTERM='truecolor', CCFLEET_CCUSAGE=str(engine),
+                        PYTHONDONTWRITEBYTECODE='1'))        # or a last report still writes to home while it is deleted
                 finally:
                     os._exit(127)
             self.addCleanup(os.close, fd)

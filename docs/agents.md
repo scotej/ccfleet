@@ -203,6 +203,7 @@ healthy machine, shortened:
       "deviceId": "laptop",
       "deviceName": "laptop",
       "thisDevice": true,
+      "removed": false,
       "edition": "full",
       "lastSync": "2026-12-30T10:32:07Z",
       "ccfleetVersion": "1.11.0",
@@ -223,7 +224,7 @@ healthy machine, shortened:
 | `health.lastPushFailure` | The last failed push, also after a later one worked. `kind: "offline"` is normal: the records go up with the next sync. |
 | `health.schedule` | What is installed. `backend` is `launchd`, `systemd`, `cron` or `null`. All `false` is right for `--sync manual`. |
 | `health.held` | Files that could not be read, with the reason. They are tried again. |
-| `devices` | Every machine, as of this machine's last sync or report. A lite machine lists only itself. |
+| `devices` | Every machine, as of this machine's last sync or report. A lite machine lists only itself. `removed: true` is one the user [retired](dashboard.md#retired-devices): leave it out when you look for machines that stopped syncing. Its usage still counts. |
 
 Times are UTC. Setup is good when `configured` is `true`, `problems` is empty,
 `lastSyncOk` is set, `lastPushOk` is set if there is a `repo`, and

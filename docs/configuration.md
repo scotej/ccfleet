@@ -75,4 +75,5 @@ In the data repo:
 | `devices/<device>/claude`, `codex`, `zcode` | usage records, in the folder layout of the agents |
 | `devices/<device>/codex-analytics/` | Codex account history |
 | `devices/<device>/meta.json` | name, system, versions and time of the last sync |
+| `devices/<device>/removed.json` | which other devices this one took off the list, or put back |
 | `fleet.json` | settings for the whole fleet; `autoUpdateCcusage` is `true` in a new one |

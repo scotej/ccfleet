@@ -137,7 +137,7 @@ Reports on one tool are different:
 `account` is another account on the machine named in `collectedBy`:
 
 ```json
-[{"deviceId": "home-server", "deviceName": "home-server", "thisDevice": false,
+[{"deviceId": "home-server", "deviceName": "home-server", "thisDevice": false, "removed": false,
   "lastSync": "2026-12-18T09:00:00Z", "edition": "lite", "platform": "Linux x86_64",
   "ccfleetVersion": "1.11.0", "ccusageVersion": "20.1.7"}]
 ```

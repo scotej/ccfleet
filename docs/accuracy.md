@@ -32,7 +32,7 @@ and later runs ccfleet itself.
 - **Sessions deleted before ccfleet saw them.** Captures every 5 minutes keep this small,
   but usage from before the installation that the agent has already deleted is gone. A
   [backup](syncing.md#sessions-that-were-deleted) can bring it back.
-- **Machines that have not synced.** The Devices view marks them after a week.
+- **Machines that have not synced.** The Devices view marks them after 20 days.
 - **Prices.** For a model without a known price, tokens are counted and the cost is left out.
   The report names the model.
 - **Other agents on other machines.** Only Claude Code, Codex and ZCode are copied. ccusage

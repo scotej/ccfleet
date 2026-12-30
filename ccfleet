@@ -202,7 +202,7 @@ def read_json(path, default=None):
     try:
         with open(path, encoding="utf-8") as fh:
             return json.load(fh)
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         return {} if default is None else default
 
 
@@ -5198,66 +5198,91 @@ def cmd_users(argv):
 REMOVED_FILE = "removed.json"
 
 
-def removal_notes(data):
-    """{device: (time, removed?)}, the newest word of any machine on each.
-
-    Every machine may take any other off the list, but writes only into its own
-    folder, so two of them deciding at once can never conflict.
-    """
-    base, newest = os.path.join(data, "devices"), {}
-    for writer in sorted(os.listdir(base)) if os.path.isdir(base) else []:
-        notes = read_json(os.path.join(base, writer, REMOVED_FILE), {})
-        for device, note in notes.items() if isinstance(notes, dict) else []:
-            if isinstance(note, dict) and isinstance(note.get("at"), str):
-                newest[device] = max(newest.get(device, ("", False)), (note["at"], note.get("removed") is True))
-    return newest
-
-
-def removed_devices(data):
-    """Devices taken off the list. Their usage is kept and counted all the same.
-
-    One that syncs again after it was removed is evidently in use, and is back
-    without anyone doing anything.
-    """
-    out = set()
-    for device, (at, removed) in removal_notes(data).items():
-        meta = read_json(os.path.join(data, "devices", device, "meta.json"), {})
-        if removed and str(meta.get("lastSync", "")) <= at:
-            out.add(device)
-    return out
-
-
 def known_devices(data):
     """Every device in the fleet, also on lite, which has only its own on disk."""
     base = os.path.join(data, "devices")
     names = {n for n in (os.listdir(base) if os.path.isdir(base) else []) if os.path.isdir(os.path.join(base, n))}
-    listed = git(["ls-tree", "-d", "--name-only", "HEAD", "devices/"], cwd=data, check=False)
-    return names | ({line.split("/", 1)[1] for line in listed.stdout.splitlines() if line.startswith("devices/")}
+    listed = git(["ls-tree", "-d", "-z", "--name-only", "HEAD", "devices/"], cwd=data, check=False)
+    return names | ({path.split("/", 1)[1] for path in listed.stdout.split("\0") if path.startswith("devices/")}
                     if listed.returncode == 0 else set())
 
 
-def mark_devices(cfg, data, devices, removed):
+def device_files(data, name, everywhere=False):
+    """{device: its `name` file, as JSON}. Lite has other devices only in the
+    repo's history, and may have to fetch theirs: ask for `everywhere`."""
+    base = os.path.join(data, "devices")
+    here = [n for n in (os.listdir(base) if os.path.isdir(base) else []) if os.path.isdir(os.path.join(base, n))]
+    found = {n: read_json(os.path.join(base, n, name), {}) for n in sorted(here)}
+    listed = git(["ls-files", "-z", "--", ":(glob)devices/*/" + name], cwd=data, check=False) if everywhere else None
+    for path in listed.stdout.split("\0") if listed and listed.returncode == 0 else []:
+        device = path.split("/")[1] if path else ""
+        if not device or device in found:
+            continue
+        shown = subprocess.run(["git", "show", "HEAD:" + path], cwd=data, stdin=subprocess.DEVNULL,
+                               stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, **as_owner())
+        if shown.returncode:
+            raise ValueError("Cannot read the other devices without a connection. Try again when online.")
+        try:
+            found[device] = json.loads(shown.stdout.decode("utf-8"))
+        except (ValueError, RecursionError):
+            found[device] = {}
+    return {device: value if isinstance(value, dict) else {} for device, value in found.items()}
+
+
+def removal_notes(written):
+    """{device: the newest note on it} from {writer: its notes}.
+
+    Every machine may take any other off the list, but writes only into its own
+    folder, so two of them deciding at once can never conflict. Notes on one
+    device are numbered: the clocks of two machines cannot say which is newer.
+    """
+    newest = {}
+    for notes in written.values():
+        for device, note in notes.items():
+            if not isinstance(note, dict) or type(note.get("number")) is not int or not isinstance(note.get("removed"), bool):
+                continue
+            rank = (note["number"], str(note.get("at")), note["removed"])
+            if device not in newest or rank > newest[device][0]:
+                newest[device] = (rank, note)
+    return {device: note for device, (_rank, note) in newest.items()}
+
+
+def removed_devices(data, everywhere=False):
+    """Devices taken off the list. Their usage is kept and counted all the same.
+
+    One that has synced since is evidently in use, and is back without anyone
+    doing anything. Its own `lastSync` tells, by being another than the one the
+    note was written about.
+    """
+    notes = {d: n for d, n in removal_notes(device_files(data, REMOVED_FILE, everywhere)).items() if n["removed"]}
+    metas = device_files(data, "meta.json", everywhere) if notes else {}
+    return {d for d, note in notes.items() if metas.get(d, {}).get("lastSync") == note.get("lastSync")}
+
+
+def mark_devices(cfg, data, devices, removed, fetch=True):
     """Take devices off every machine's list, or put them back. Returns "" when
     the others know, else why they will only hear of it with the next sync."""
     me = cfg["deviceId"]
-    path = os.path.join(data, "devices", me, REMOVED_FILE)
+    shared = cfg.get("autoPush", True) and has_remote(data)
     with file_lock(sync_lock_path()):
-        notes, newest = read_json(path, {}), removal_notes(data)
-        notes = notes if isinstance(notes, dict) else {}
-        for device in devices:
-            at = now_iso()
-            before = newest.get(device, ("", False))[0]
-            if before >= at:                    # another machine's clock is ahead
-                later = parse_stamp(before) or datetime.now(timezone.utc)
-                at = (later.astimezone(timezone.utc) + timedelta(seconds=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
-            notes[device] = {"at": at, "removed": removed}
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        write_json(path, notes)
-        health = read_health()
-        commit_devices(data, me, health.get("uncommittedRecords", 0), device_folders(data, me))
-        write_health(dict(health, uncommittedRecords=0))
-        if not cfg.get("autoPush", True) or not has_remote(data):
-            return "this fleet is not shared"
+        if shared and fetch:
+            pull_fleet(data)                    # best effort: what the others decided, and who synced
+        gone = removed_devices(data, everywhere=True)
+        devices = [d for d in devices if (d in gone) != removed]
+        if devices:
+            written, metas = device_files(data, REMOVED_FILE, everywhere=True), device_files(data, "meta.json", everywhere=True)
+            newest, notes = removal_notes(written), dict(written.get(me, {}))
+            for device in devices:
+                notes[device] = {"removed": removed, "number": newest.get(device, {}).get("number", 0) + 1,
+                                 "at": now_iso(), "lastSync": metas.get(device, {}).get("lastSync")}
+            path = os.path.join(data, "devices", me, REMOVED_FILE)
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            write_json(path, notes)
+            health = read_health()
+            commit_devices(data, me, health.get("uncommittedRecords", 0), device_folders(data, me))
+            write_health(dict(health, uncommittedRecords=0))
+        if not shared:
+            return "this device does not push"
         ok, kind, output = push_repo(data)
         with contextlib.redirect_stdout(io.StringIO()):
             note_push(data, ok, kind, output)
@@ -5266,19 +5291,30 @@ def mark_devices(cfg, data, devices, removed):
 
 def change_device_list(cfg, data, names, removed):
     """`devices remove` and `devices restore`."""
+    if names and cfg.get("autoPush", True) and has_remote(data):
+        with file_lock(sync_lock_path()):
+            pull_fleet(data)                    # a name may be new, or no longer the only one
+    known, metas = known_devices(data), device_files(data, "meta.json", everywhere=True)
+    shown = {d: plain_text(cfg.get("deviceName", d) if d == cfg["deviceId"] else metas.get(d, {}).get("deviceName", d)) for d in known}
+    # `devices/<id>`, the folder in the repo, names exactly one device.
+    exact = {d: d if shown[d] == d else "%s (devices/%s)" % (shown[d], d) for d in known}
+    fleet = "This fleet has: %s." % ", ".join(sorted(exact.values()))
     if not names:
-        raise ValueError("Which device? `%s devices --all` lists them." % APP)
-    known, chosen = known_devices(data), []
-    titles = {plain_text(row.get("deviceName", "")): row["deviceId"] for row in device_list(cfg, data)}
+        raise ValueError("Which device? " + fleet)
+    chosen = []
     for name in names:
-        device = name if name in known else titles.get(name)
-        if not device:
-            raise ValueError("There is no device called %s. `%s devices --all` lists them." % (plain_text(name), APP))
-        if device == cfg["deviceId"] and removed:
-            raise ValueError("%s is this machine. Remove it from another one, or run `%s uninstall` here." % (device, APP))
-        chosen.append(device)
-    problem = mark_devices(cfg, data, chosen, removed)
-    info("%s %s. %s" % ("removed" if removed else "restored", ", ".join(chosen),
+        folder = name[len("devices/"):] if name.startswith("devices/") else None
+        found = [folder] if folder in known else sorted(d for d in known if name in (d, shown[d]))
+        if not found:
+            raise ValueError("There is no device called %s. %s" % (plain_text(name), fleet))
+        if len(found) > 1:
+            raise ValueError("%s could be more than one device. Say which: %s." % (
+                plain_text(name), ", ".join("devices/%s (shown as %s)" % (d, shown[d]) for d in found)))
+        if found[0] == cfg["deviceId"] and removed:
+            raise ValueError("%s is this machine. Remove it from another one, or run `%s uninstall` here." % (exact[found[0]], APP))
+        chosen += [d for d in found if d not in chosen]
+    problem = mark_devices(cfg, data, chosen, removed, fetch=False)
+    info("%s %s. %s" % ("removed" if removed else "restored", ", ".join(exact[d] for d in chosen),
                         "Its usage stays in every total." if removed and len(chosen) == 1 else
                         "Their usage stays in every total." if removed else "Back on the list."))
     if problem:
@@ -5293,7 +5329,7 @@ def device_list(cfg, data):
         meta = read_json(os.path.join(base, name, "meta.json"), {})
         if meta:
             out.append(dict({k: v for k, v in meta.items() if not isinstance(v, (list, dict))},
-                            deviceId=name, thisDevice=name == cfg["deviceId"], removed=name in gone))
+                            deviceId=name, thisDevice=name == cfg["deviceId"], removed=name in gone and name != cfg["deviceId"]))
     return out
 
 
@@ -7574,6 +7610,8 @@ def cell_text(row, key, money):
         return money.format(row["cost"]).split(" ", 1)[1]
     if key in ("tokens",) + tuple(k for _, k in TOKEN_KINDS):
         return short_count(row[key])
+    if key == "synced" and row.get("removed"):
+        return "removed"
     return str(row.get(key, ""))
 
 
@@ -7715,6 +7753,7 @@ class Dashboard:
         self.status, self.stale, self.full, self.targets, self.page = "", 0, False, [], 10
         self.label, self.empty = "", ()
         self.asked, self.chosen = None, None    # a device to remove: named once, then confirmed
+        self.below = False                      # the status is at the foot of the window
 
     # ---- data ------------------------------------------------------------ #
     @property
@@ -7828,6 +7867,7 @@ class Dashboard:
         frame = self.painter.begin(cols, lines)
         self.targets = []
         if cols < 36 or lines < 10:
+            self.asked = None                   # never act on a question nobody could read
             frame.text(1, lines // 2, "Make the window larger to see your usage.", self.painter.theme.soft)
             return self.painter.finish()
         edge = 2 if cols >= 90 else 1
@@ -7880,11 +7920,16 @@ class Dashboard:
             x += size + (1 if width >= 70 else 0)
             if kind == "devices" and self.stale:
                 frame.text(x, y, "▲", WARNING_HUE)
-        note = self.status or self.label or (self.problems[0] if self.problems else "")
+        # A question, or news that would be cut short up here, is for the foot.
+        # "Loading…" is not worth the keys: the empty view says the same.
+        fits = text_cells(self.status) <= end - x - 5
+        self.below = self.asked is not None or not fits and self.status not in ("", "Loading…")
+        status = self.status if fits and not self.below else ""
+        note = status or self.label or (self.problems[0] if self.problems else "")
         if note and end - x >= 16:
             note = clip_text(note, end - x - 5)
             at = frame.text(end - 1 - text_cells(note), y, note, theme.soft) - text_cells(note)
-            if not self.status and not self.label:
+            if not status and not self.label:
                 frame.text(at - 2, y, "▲", WARNING_HUE)
 
     def usual(self, rows, index):
@@ -8319,6 +8364,9 @@ class Dashboard:
     def draw_footer(self, x, y, width):
         theme, frame = self.painter.theme, self.painter.frame
         at, end = x + 1, x + width - 1
+        if self.below:
+            frame.text(at, y, clip_text(self.status, width - 2), theme.strong, bold=self.asked is not None)
+            return
 
         def room(keys):
             return sum(text_cells(key + label) + 4 for key, label in keys)
@@ -8423,7 +8471,7 @@ class Dashboard:
             self.help = False
             return None if key != "\x03" else "quit"
         asked, self.asked = self.asked, None
-        if asked:
+        if not self.status.endswith("…"):       # read by now, unless it is still going on
             self.status = ""
         if key == "d":
             return self.remove_device(asked)
@@ -8665,12 +8713,13 @@ def demo_views(now):
     views = {kind: report_rows(doc, kind, now) for kind, doc in docs.items()}
     devices, left = [], views["daily"]
     for title, system, share, days in (("laptop", "Darwin arm64", .55, 0), ("desktop", "Linux x86_64", .27, 0),
-                                       ("work-pc", "Windows AMD64", .12, 1), ("home-server", "Linux aarch64", .06, 9)):
+                                       ("work-pc", "Windows AMD64", .12, 1), ("home-server", "Linux aarch64", .06, 23)):
         rows = [dict(r, cost=r["cost"] * share, tokens=int(r["tokens"] * share), **{k: int(r[k] * share) for _, k in TOKEN_KINDS},
                      models=[dict(m, cost=m["cost"] * share, tokens=int(m["tokens"] * share), fast=int(m["fast"] * share),
                                   **{k: int(m[k] * share) for _, k in TOKEN_KINDS}) for m in r["models"]]) for r in left]
         used = now.date() - timedelta(days=days)
-        devices.append(dict(add_rows(rows), title=title, long=title, stale=days > 6, synced="%dd ago" % days if days else "12m ago",
+        devices.append(dict(add_rows(rows), folder=title, mine=not devices, removed=False, title=title, long=title,
+                            stale=days >= STALE_SYNC_DAYS, synced="%dd ago" % days if days else "12m ago",
                             used="%d %s" % (used.day, used.strftime("%b")), platform=system, version=__version__,
                             facts=[("Last used", used.isoformat()), ("System", system), ("ccfleet", __version__)]))
     views["devices"] = devices
