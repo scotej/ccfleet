@@ -124,7 +124,7 @@ def sudo_owner():
 
 SUDO_OWNER = sudo_owner()
 APP = "ccfleet"
-__version__ = "1.11.1"
+__version__ = "1.12.0"
 HOME = os.path.expanduser("~")
 CONFIG_PATH = os.path.join(HOME, ".config", APP, "config.json")
 STATE_PATH = os.path.join(HOME, ".local", "state", APP, "sync-state.json")
@@ -4848,6 +4848,11 @@ def flag_value(argv, name):
 def cmd_devices(argv):
     cfg = load_config()
     data = require_data_repo(cfg)
+    if argv[:1] in (["remove"], ["restore"]):
+        return change_device_list(cfg, data, argv[1:], argv[0] == "remove")
+    words = [a for a in argv if not a.startswith("-")]
+    if words:
+        raise ValueError("Use devices, devices --all, devices remove NAME or devices restore NAME")
     if "--json" in argv:
         rows = device_list(cfg, data)
         if "--cost" in argv and has_usage(cfg, data):
@@ -4862,8 +4867,10 @@ def cmd_devices(argv):
     base = os.path.join(data, "devices")
     if not os.path.isdir(base):
         die("no devices yet -- run `%s sync`" % APP)
-    rows, accounts = [], False
+    rows, accounts, gone = [], False, removed_devices(data) - {cfg["deviceId"]}
     for dev in sorted(os.listdir(base)):
+        if dev in gone and "--all" not in argv:
+            continue
         meta = read_json(os.path.join(base, dev, "meta.json"), {})
         size = 0
         for root, _d, names in os.walk(os.path.join(base, dev)):
@@ -4876,7 +4883,7 @@ def cmd_devices(argv):
         else:
             mark = ""
         name = cfg.get("deviceName", dev) if dev == cfg["deviceId"] else meta.get("deviceName", dev)
-        rows.append((plain_text(name) + mark,
+        rows.append((plain_text(name) + mark + (" (removed)" if dev in gone else ""),
                      meta.get("platform", "?"),
                      meta.get("ccfleetVersion", "?"),
                      meta.get("ccusageVersion", "?"),
@@ -4891,6 +4898,8 @@ def cmd_devices(argv):
     info("\n* this device")
     if accounts:
         info("+ another account on the same machine as the device it follows")
+    if gone and "--all" not in argv:
+        info("%s not shown, still counted: `%s devices --all`" % (plural(len(gone), "removed device"), APP))
 
 
 def _daily_map(env, agent):
@@ -5186,14 +5195,105 @@ def cmd_users(argv):
     info("is skipped if it runs ccfleet itself or creates ~/%s." % OPT_OUT)
 
 
+REMOVED_FILE = "removed.json"
+
+
+def removal_notes(data):
+    """{device: (time, removed?)}, the newest word of any machine on each.
+
+    Every machine may take any other off the list, but writes only into its own
+    folder, so two of them deciding at once can never conflict.
+    """
+    base, newest = os.path.join(data, "devices"), {}
+    for writer in sorted(os.listdir(base)) if os.path.isdir(base) else []:
+        notes = read_json(os.path.join(base, writer, REMOVED_FILE), {})
+        for device, note in notes.items() if isinstance(notes, dict) else []:
+            if isinstance(note, dict) and isinstance(note.get("at"), str):
+                newest[device] = max(newest.get(device, ("", False)), (note["at"], note.get("removed") is True))
+    return newest
+
+
+def removed_devices(data):
+    """Devices taken off the list. Their usage is kept and counted all the same.
+
+    One that syncs again after it was removed is evidently in use, and is back
+    without anyone doing anything.
+    """
+    out = set()
+    for device, (at, removed) in removal_notes(data).items():
+        meta = read_json(os.path.join(data, "devices", device, "meta.json"), {})
+        if removed and str(meta.get("lastSync", "")) <= at:
+            out.add(device)
+    return out
+
+
+def known_devices(data):
+    """Every device in the fleet, also on lite, which has only its own on disk."""
+    base = os.path.join(data, "devices")
+    names = {n for n in (os.listdir(base) if os.path.isdir(base) else []) if os.path.isdir(os.path.join(base, n))}
+    listed = git(["ls-tree", "-d", "--name-only", "HEAD", "devices/"], cwd=data, check=False)
+    return names | ({line.split("/", 1)[1] for line in listed.stdout.splitlines() if line.startswith("devices/")}
+                    if listed.returncode == 0 else set())
+
+
+def mark_devices(cfg, data, devices, removed):
+    """Take devices off every machine's list, or put them back. Returns "" when
+    the others know, else why they will only hear of it with the next sync."""
+    me = cfg["deviceId"]
+    path = os.path.join(data, "devices", me, REMOVED_FILE)
+    with file_lock(sync_lock_path()):
+        notes, newest = read_json(path, {}), removal_notes(data)
+        notes = notes if isinstance(notes, dict) else {}
+        for device in devices:
+            at = now_iso()
+            before = newest.get(device, ("", False))[0]
+            if before >= at:                    # another machine's clock is ahead
+                later = parse_stamp(before) or datetime.now(timezone.utc)
+                at = (later.astimezone(timezone.utc) + timedelta(seconds=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
+            notes[device] = {"at": at, "removed": removed}
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        write_json(path, notes)
+        health = read_health()
+        commit_devices(data, me, health.get("uncommittedRecords", 0), device_folders(data, me))
+        write_health(dict(health, uncommittedRecords=0))
+        if not cfg.get("autoPush", True) or not has_remote(data):
+            return "this fleet is not shared"
+        ok, kind, output = push_repo(data)
+        with contextlib.redirect_stdout(io.StringIO()):
+            note_push(data, ok, kind, output)
+    return "" if ok else "offline" if kind == "offline" else one_line(output)
+
+
+def change_device_list(cfg, data, names, removed):
+    """`devices remove` and `devices restore`."""
+    if not names:
+        raise ValueError("Which device? `%s devices --all` lists them." % APP)
+    known, chosen = known_devices(data), []
+    titles = {plain_text(row.get("deviceName", "")): row["deviceId"] for row in device_list(cfg, data)}
+    for name in names:
+        device = name if name in known else titles.get(name)
+        if not device:
+            raise ValueError("There is no device called %s. `%s devices --all` lists them." % (plain_text(name), APP))
+        if device == cfg["deviceId"] and removed:
+            raise ValueError("%s is this machine. Remove it from another one, or run `%s uninstall` here." % (device, APP))
+        chosen.append(device)
+    problem = mark_devices(cfg, data, chosen, removed)
+    info("%s %s. %s" % ("removed" if removed else "restored", ", ".join(chosen),
+                        "Its usage stays in every total." if removed and len(chosen) == 1 else
+                        "Their usage stays in every total." if removed else "Back on the list."))
+    if problem:
+        info("Other machines will see it after the next sync (%s)." % problem)
+
+
 def device_list(cfg, data):
     """meta.json of every device, without its long file lists."""
+    gone = removed_devices(data)
     base, out = os.path.join(data, "devices"), []
     for name in sorted(os.listdir(base)) if os.path.isdir(base) else []:
         meta = read_json(os.path.join(base, name, "meta.json"), {})
         if meta:
             out.append(dict({k: v for k, v in meta.items() if not isinstance(v, (list, dict))},
-                            deviceId=name, thisDevice=name == cfg["deviceId"]))
+                            deviceId=name, thisDevice=name == cfg["deviceId"], removed=name in gone))
     return out
 
 
@@ -7603,7 +7703,7 @@ class Dashboard:
     HELP = (("← →  Tab  1–6", "switch view"), ("↑ ↓  PgUp PgDn", "move the selection"),
             ("Home  End", "first or last row"), ("Enter", "details of the selected row"),
             ("t", "measure cost or tokens"), ("c", "per period or cumulative"),
-            ("f", "one model family at a time"), ("x", "every column, or just the essentials"), ("o", "sort sessions by cost or time"),
+            ("f", "one model family at a time"), ("x", "every column, or just the essentials"), ("o", "sort sessions by cost or time"), ("d", "in Devices: remove or restore one"),
             ("$", "currency, such as AUD or EUR"), ("r", "reload everything"), ("y", "sync this device now"),
             ("s", "settings"), ("a", "Codex account usage"), ("m", "all other commands"),
             ("Mouse", "click tabs, bars and rows; scroll"), ("q  Esc", "close or quit"))
@@ -7615,6 +7715,7 @@ class Dashboard:
         self.selected, self.top, self.rows, self.errors, self.problems = {}, {}, {}, {}, []
         self.status, self.stale, self.full, self.targets, self.page = "", 0, False, [], 10
         self.label, self.empty = "", ()
+        self.asked, self.chosen = None, None    # a device to remove: named once, then confirmed
 
     # ---- data ------------------------------------------------------------ #
     @property
@@ -7628,7 +7729,7 @@ class Dashboard:
         if rows is None:
             return None
         if kind == "devices":
-            return rows
+            return [r for r in rows if self.full or not r.get("removed")]
         rows = [r for r in (only_family(r, self.family) for r in rows) if r]
         if kind == "session":
             epoch = datetime.fromtimestamp(0, timezone.utc)
@@ -8115,8 +8216,10 @@ class Dashboard:
                     continue
                 main = key in ("title", self.metric)
                 ink = theme.strong if main or chosen else theme.soft
-                if key == "synced" and row.get("stale"):
+                if key == "synced" and row.get("stale") and not row.get("removed"):
                     frame.text(x + at, line, "▲", WARNING_HUE)
+                if row.get("removed"):
+                    ink = theme.muted
                 frame.text(x + 2 + at, line, cell_text(row, key, self.money), ink,
                            bold=main and key != "title" or chosen and key == "title", width=size, right=right)
                 if key == "title" and row.get("live"):
@@ -8135,7 +8238,8 @@ class Dashboard:
                 more = "" if len(rows) <= self.page else "  %d–%d" % (top + 1, min(len(rows), top + self.page))
                 # The label may run on until the first column that has a total.
                 stop = next((c[2] for c in columns[1:] if c[4]), inner)
-                label = "Total, " + plural(len(rows), noun)
+                hidden = sum(bool(r.get("removed")) for r in self.rows["devices"]) if self.kind == "devices" and not self.full else 0
+                label = "Total, " + plural(len(rows), noun) + (", %d removed" % hidden if hidden else "")
                 room = stop + next(c[3] for c in columns if c[2] == stop) - at - 2 - len(cell_text(total, "cost", self.money))
                 frame.text(x + 2 + at, foot, label + (more if len(label + more) <= room else ""), theme.muted, width=room)
             elif key in ("cost", "tokens") or key in tuple(k for _, k in TOKEN_KINDS):
@@ -8275,6 +8379,24 @@ class Dashboard:
     def move(self, amount):
         self.selected[self.kind] = max(0, self.selected.get(self.kind, 0) + amount)
 
+    def remove_device(self, asked):
+        """The first d names what will happen, a second one does it."""
+        rows = self.view("devices") if self.kind == "devices" else None
+        if not rows:
+            return None
+        row = rows[max(0, min(self.selected.get("devices", 0), len(rows) - 1))]
+        if row.get("mine"):
+            self.status = "This is the machine you are on"
+        elif row.get("removed"):
+            self.chosen = (row["folder"], False)
+            return "device"
+        elif asked == row["folder"]:
+            self.chosen = (row["folder"], True)
+            return "device"
+        else:
+            self.asked, self.status = row["folder"], "d again removes %s; its usage still counts" % row["title"]
+        return None
+
     def switch(self, kind):
         self.kind, self.detail = kind, False
 
@@ -8297,6 +8419,11 @@ class Dashboard:
         if self.help:
             self.help = False
             return None if key != "\x03" else "quit"
+        asked, self.asked = self.asked, None
+        if asked:
+            self.status = ""
+        if key == "d":
+            return self.remove_device(asked)
         if key in ("right", "tab", "l", "left", "backtab", "h"):
             step = 1 if key in ("right", "tab", "l") else -1
             self.switch(kinds[(kinds.index(self.kind) + step) % len(kinds)])
@@ -8332,7 +8459,7 @@ class Dashboard:
         return None
 
 
-STALE_SYNC_DAYS = 7
+STALE_SYNC_DAYS = 20
 
 
 def one_device_env(env, data, device):
@@ -8350,7 +8477,7 @@ def one_device_env(env, data, device):
 
 def device_rows(cfg, data, env, now, options=()):
     """What each device has contributed, and how fresh its data is."""
-    base = os.path.join(data, "devices")
+    base, gone = os.path.join(data, "devices"), removed_devices(data)
     for name in sorted(os.listdir(base)) if os.path.isdir(base) else []:
         if not os.path.isdir(os.path.join(base, name)):
             continue
@@ -8365,7 +8492,7 @@ def device_rows(cfg, data, env, now, options=()):
         stale = synced is None or (now - synced).days >= STALE_SYNC_DAYS
         used = max((d["day"] for d in days if d["tokens"]), default=None)
         title = plain_text(cfg.get("deviceName", name) if name == cfg["deviceId"] else meta.get("deviceName", name))
-        row.update(folder=name, title=title, long=title, stale=stale, synced=ago(synced, now) if synced else "never",
+        row.update(folder=name, mine=name == cfg["deviceId"], removed=name in gone and name != cfg["deviceId"], title=title, long=title, stale=stale, synced=ago(synced, now) if synced else "never",
                    used="%d %s" % (used.day, used.strftime("%b")) if used else "–",
                    platform=plain_text(meta.get("platform", "?")), version=plain_text(meta.get("ccfleetVersion", "?")))
         row["facts"] = [("Last sync", synced.strftime("%d %b %Y %H:%M").lstrip("0") if synced else "never"),
@@ -8377,12 +8504,12 @@ def device_rows(cfg, data, env, now, options=()):
 
 def stale_devices(data, now):
     """Devices whose newest usage may be missing because they stopped syncing."""
-    stale = []
+    stale, gone = [], removed_devices(data)
     base = os.path.join(data, "devices")
     for name in sorted(os.listdir(base)) if os.path.isdir(base) else []:
         meta = read_json(os.path.join(base, name, "meta.json"), {})
         synced = parse_stamp(meta.get("lastSync"))
-        if synced and (now - synced).days >= STALE_SYNC_DAYS:
+        if name not in gone and synced and (now - synced).days >= STALE_SYNC_DAYS:
             stale.append(plain_text(meta.get("deviceName", name)))
     return stale
 
@@ -8422,7 +8549,11 @@ class FleetLoader(threading.Thread):
                 self.post("empty", source_summary(cfg) + ["", "Use one of them, then press y to sync."])
             return self.post("rows", job, [])
         options = [a for a in report_options(cfg, [])[1] if a not in ("--no-pull", "--no-color")]
-        if job == "money":
+        if isinstance(job, tuple):              # ("device", folder, removed)
+            problem = mark_devices(cfg, data, [job[1]], job[2])
+            self.post("device", job[1], job[2], problem)
+            self.post("stale", len(stale_devices(data, now)))
+        elif job == "money":
             # A saved rate shows the right currency at once; "rate" refreshes it.
             with contextlib.suppress(ValueError):
                 self.post("money", display_currency(cfg, offline=True))
@@ -8694,10 +8825,21 @@ def run_dashboard(cfg, kind=None, loader_class=None):
                             waiting.discard(rest[0])
                         elif rest[0] == "sync":
                             board.status = "Sync failed: " + plain_text(rest[1])
+                        elif isinstance(rest[0], tuple):
+                            board.status = "Not changed: " + plain_text(rest[1])
                         elif rest[0] == "rate":
                             board.problems.insert(0, "Showing US dollars: no exchange rate")
                     elif what == "money":
                         board.money = rest[0]
+                    elif what == "stale":
+                        board.stale = rest[0]
+                    elif what == "device":
+                        folder, removed, problem = rest
+                        for row in board.rows.get("devices") or []:
+                            if row["folder"] == folder:
+                                row["removed"] = removed
+                                board.status = "%s %s%s" % ("Removed" if removed else "Restored", row["title"],
+                                                            ", shared with the next sync" if problem else "")
                     elif what == "empty":
                         board.empty = rest[0]
                     elif what == "health":
@@ -8739,7 +8881,7 @@ def run_dashboard(cfg, kind=None, loader_class=None):
                     action = board.press(key)
                     if action == "quit":
                         return None
-                    if loader_class and action in ("menu", "settings", "account"):
+                    if loader_class and action in ("menu", "settings", "account", "device"):
                         board.status = "Not in the demo"
                         continue
                     if action == "menu":
@@ -8749,6 +8891,9 @@ def run_dashboard(cfg, kind=None, loader_class=None):
                             _REPORT_SESSION.clear()
                         board.status, waiting = "Loading…", set(everything)
                         ask(*(["pull"] if cfg.get("autoPull", True) else []) + everything)
+                    elif action == "device":
+                        board.status = "Removing…" if board.chosen[1] else "Restoring…"
+                        ask(("device",) + board.chosen)
                     elif action == "sync":
                         board.status = "Syncing this device…"
                         ask("sync")
@@ -9246,8 +9391,12 @@ HELP = """ccfleet -- ccusage across all your machines
   ccfleet compact [DEVICE...] [--force] [--no-push]
                        shrink the folders of devices that stopped syncing to
                        the current format (active devices do it themselves)
-  ccfleet devices [--json [--cost]]
+  ccfleet devices [--all] [--json [--cost]]
                        list every device that has reported in
+  ccfleet devices remove NAME ...
+                       take retired devices off the list on every machine; what
+                       they used still counts, and one that syncs again is back.
+                       `devices restore NAME` puts it back by hand
   ccfleet users [on|off]
                        other accounts on this machine: whose usage can be
                        counted here, and whether to count it
@@ -9346,7 +9495,7 @@ def main():
         print(command_help(cmd))
         return
     allowed = {"sync": ("--no-push", "--rebuild", "--scheduled"), "release": ("--repo",), "status": ("--json",),
-               "devices": ("--json", "--cost"), "update": (), "doctor": (), "config": (), "version": (),
+               "devices": ("--json", "--cost", "--all"), "update": (), "doctor": (), "config": (), "version": (),
                "init": ("--remote", "--create-repo", "--device")}.get(cmd)
     wrong = [a for a in rest if a.startswith("-") and a.split("=", 1)[0] not in allowed] if allowed is not None else []
     if wrong:

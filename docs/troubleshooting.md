@@ -66,7 +66,7 @@ that is not committed yet, so do not run `git stash`, `git clean` or `git checko
 `npm i -g ccusage`.
 
 **The total is lower than expected.** Look at Devices in the dashboard. A machine marked `▲` has
-not synced for a week. A report also says when a model has no known price; its cost is then
+not synced for 20 days. A report also says when a model has no known price; its cost is then
 missing. [Accuracy](accuracy.md#what-can-be-missing) lists the other reasons.
 
 **The numbers differ from `ccusage` on the same machine.** ccfleet counts all machines, and

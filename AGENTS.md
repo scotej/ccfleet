@@ -78,7 +78,9 @@ A temporary `HOME` alone is not enough. The crontab belongs to the account, and
    (`compact_mirror`). That only works because the strippers return a
    stripped record unchanged; keep it that way.
 4. **Each device writes only its own folder**, except `ccfleet compact`, which
-   is limited to devices quiet for `STALE_DAYS`.
+   is limited to devices quiet for `STALE_DAYS`. Anything one device says about
+   another goes into its own folder too and is merged by time when read, as
+   `removed.json` is (`removal_notes`).
 5. **Uncommitted is normal, and may be the only copy.** `ccfleet capture`
    leaves records in the working tree of the data repo until the next sync,
    and their transcripts can be gone by then. Never stash, reset, clean or

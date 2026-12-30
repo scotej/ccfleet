@@ -165,7 +165,8 @@ Reports on one tool are different:
 
 ## Which machine stopped syncing
 
-Compare each `lastSync` with now. The dashboard marks a machine after a week. A
+Compare each `lastSync` with now, and leave out devices with `"removed": true`: the
+user retired those. The dashboard marks a machine after 20 days. A
 laptop that is switched off is quiet too, so ask before calling it broken. The
 reason is only visible on that machine: there, `ccfleet status` lists problems
 and `ccfleet sync` shows the error.

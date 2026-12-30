@@ -70,7 +70,7 @@ class Screen:
         for kind, document in documents().items():
             self.board.rows[kind] = app.report_rows(document, kind, NOW)
         device = app.add_rows(self.board.rows['daily'])
-        self.board.rows['devices'] = [dict(device, title=name, long=name, stale=old, synced='9d ago', used='1 Dec', platform='Linux',
+        self.board.rows['devices'] = [dict(device, folder=name, mine=name == 'one', removed=False, title=name, long=name, stale=old, synced='9d ago', used='1 Dec', platform='Linux',
                                            version='1.0', facts=[('Last sync', 'x')]) for name, old in (('one', False), ('two', True))]
 
     def draw(self, cols, lines):
@@ -270,6 +270,34 @@ class DashboardTests(unittest.TestCase):
             text = '\n'.join(screen.text())
             self.assertIn('nothing in ~/.claude/projects', text)
             self.assertIn('made-up', text)
+
+    def test_removing_a_device_takes_two_presses_and_keeps_the_total(self):
+        screen = Screen()
+        board = screen.board
+        self.assertIsNone(board.press('d'), 'does nothing in other views')
+        board.switch('devices')
+        screen.draw(140, 40)
+        self.assertIsNone(board.press('d'))
+        self.assertIn('machine you are on', board.status)
+        board.press('down')
+        screen.draw(140, 40)
+        self.assertIsNone(board.press('d'))
+        self.assertIn('again removes two', board.status)
+        board.press('up')
+        self.assertEqual(board.status, '', 'any other key calls it off')
+        board.press('down')
+        board.press('d')
+        self.assertEqual((board.press('d'), board.chosen), ('device', ('two', True)))
+        before = [line for line in screen.text() if 'Total, 2 devices' in line][0].split()[-2:]
+        board.rows['devices'][1]['removed'] = True
+        screen.draw(140, 40)
+        total = [line for line in screen.text() if 'Total, 1 device, 1 removed' in line][0]
+        self.assertEqual(total.split()[-2:], before)
+        self.assertEqual([r['title'] for r in board.view('devices')], ['one'])
+        board.press('x')
+        self.assertEqual([r['title'] for r in board.view('devices')], ['one', 'two'])
+        board.selected['devices'] = 1
+        self.assertEqual((board.press('d'), board.chosen), ('device', ('two', False)))
 
     def test_terminal_answers_choose_theme_and_graphics(self):
         answers = (b'\033]10;rgb:5c5c/6161/6666\033\\\033]11;rgb:fafa/fafa/fafa\007\033[6;36;17t\033_Gi=7099;OK\033\\\033[?62c')

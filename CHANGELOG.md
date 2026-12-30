@@ -7,6 +7,18 @@ Installed copies look for a new release once a day and update themselves.
 
 ## [Unreleased]
 
+## [1.12.0] - 2026-12-30
+
+### Added
+
+- Retired devices can be taken off the list, from any machine: `ccfleet devices remove NAME`, or
+  `d` in the dashboard's Devices view. What they used still counts in every total. A device that
+  syncs again is back by itself; `ccfleet devices restore NAME` does it by hand.
+
+### Changed
+
+- The ▲ mark appears after 20 days without a sync instead of 7.
+
 ## [1.11.1] - 2026-12-30
 
 ### Fixed
@@ -47,6 +59,7 @@ machines together. Earlier versions were not published.
   a [skill](https://github.com/scotej/ccfleet/blob/main/skills/ccfleet/SKILL.md) for usage
   questions, and `llms.txt`.
 
-[Unreleased]: https://github.com/scotej/ccfleet/compare/v1.11.1...HEAD
+[Unreleased]: https://github.com/scotej/ccfleet/compare/v1.12.0...HEAD
+[1.12.0]: https://github.com/scotej/ccfleet/compare/v1.11.1...v1.12.0
 [1.11.1]: https://github.com/scotej/ccfleet/compare/v1.11.0...v1.11.1
 [1.11.0]: https://github.com/scotej/ccfleet/releases/tag/v1.11.0

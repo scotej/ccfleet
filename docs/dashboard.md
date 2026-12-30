@@ -30,6 +30,7 @@ tokens were used in fast mode, which costs more.
 | `f` | one model family at a time |
 | `x` | every token column, or just the essentials |
 | `o` | sort sessions by cost or by time |
+| `d` | in Devices: [remove or restore](#retired-devices) the selected one |
 | `$` | show costs in another currency |
 | `r` | reload |
 | `y` | sync this device now |
@@ -44,9 +45,24 @@ You can click tabs, bars and rows, and scroll with the wheel.
 - **Sessions**: one row per session, the most expensive first.
 - **Blocks**: Claude's 5-hour billing windows, across all machines together.
 - **Devices**: what each machine contributed and when it last synced. `▲` marks one
-  that has not synced for a week; usage since then is not in any total. A session
+  that has not synced for 20 days; usage since then is not in any total. A session
   that was copied between machines counts once in the total, so the total can be
   slightly lower than the sum of the rows.
+
+### Retired devices
+
+To take a machine you no longer use off the list, select it in Devices and press `d` twice, or run:
+
+```sh
+ccfleet devices remove old-laptop
+```
+
+You can do this from any machine, and it disappears from the list on all of them. **Its usage
+history stays** in your repo and in every total. If the machine syncs again, it is back on the
+list by itself.
+
+`x` in Devices, or `ccfleet devices --all`, also shows the removed ones. To put one back by hand,
+press `d` on it or run `ccfleet devices restore old-laptop`.
 
 ## Colours
 

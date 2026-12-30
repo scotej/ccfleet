@@ -12,6 +12,7 @@ import sys
 import tempfile
 import time
 import unittest
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import patch
 
@@ -344,6 +345,27 @@ class LiteDeviceTests(unittest.TestCase):
         self.assertEqual(self.git('log', '-1', '--format=%an %ae', 'main', cwd=self.hub).strip(), 'ccfleet ccfleet@localhost')
         self.assertNotIn('hostname', self.git('show', 'main:devices/server/meta.json', cwd=self.hub))
 
+    def test_any_device_can_retire_another_and_its_usage_stays(self):
+        self.join('--lite')                         # sees only its own folder, and may still do it
+        before = [n for n in self.published() if not n.endswith('removed.json')]
+        self.assertIn('usage stays', self.run_ccfleet('devices', 'remove', 'laptop', 'server2').stdout)
+        self.assertEqual([n for n in self.published() if not n.endswith('removed.json')], before, 'nothing else changes')
+        self.assertIn('devices/server/removed.json', self.published())
+        for wrong, message in ((['nobody'], 'no device called'), (['server'], 'is this machine'), ([], 'Which device')):
+            refused = self.run_ccfleet('devices', 'remove', *wrong)
+            self.assertNotEqual(refused.returncode, 0)
+            self.assertIn(message, refused.stdout)
+        # Another machine sees the shorter list, and everything when asked.
+        self.run_ccfleet('edition', 'full')
+        listed = self.run_ccfleet('devices').stdout
+        self.assertNotIn('laptop', listed)
+        self.assertIn('2 removed devices not shown', listed)
+        self.assertIn('laptop (removed)', self.run_ccfleet('devices', '--all').stdout)
+        flags = {d['deviceId']: d['removed'] for d in json.loads(self.run_ccfleet('devices', '--json').stdout)}
+        self.assertEqual(flags, {'laptop': True, 'server2': True, 'server': False, 'server.guest': False})
+        self.assertIn('restored laptop', self.run_ccfleet('devices', 'restore', 'laptop').stdout)
+        self.assertIn('laptop', self.run_ccfleet('devices').stdout)
+
     def test_running_setup_again_keeps_the_schedule(self):
         self.join('--full')
         self.assertIn('by hand', self.run_ccfleet('setup', '--yes').stdout)
@@ -464,6 +486,60 @@ class CursorTests(unittest.TestCase):
             self.assertIn(b'\033[?1049h', seen)
             self.assertTrue(self.shown_last(seen) and seen.rfind(b'\033[?1049l') > seen.rfind(b'\033[?1049h'), ending)
             self.assertGreater(seen.rfind(b'\033[?1000l'), seen.rfind(b'\033[?1000h'), ending)
+
+
+class RetiredDeviceTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.data = Path(temp.name)
+        for name in ('one', 'two', 'old'):
+            self.write(name, 'meta.json', {'lastSync': '2026-06-01T00:00:00Z', 'deviceName': name})
+
+    def write(self, device, name, value):
+        path = self.data / 'devices' / device / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(value))
+
+    def note(self, writer, at, removed, device='old'):
+        self.write(writer, 'removed.json', {device: {'at': at, 'removed': removed}})
+
+    def removed(self):
+        return app.removed_devices(str(self.data))
+
+    def test_the_newest_word_counts_whoever_says_it(self):
+        self.note('one', '2026-07-01T00:00:00Z', True)
+        self.assertEqual(self.removed(), {'old'})
+        self.note('two', '2026-07-02T00:00:00Z', False)
+        self.assertEqual(self.removed(), set())
+        self.note('one', '2026-07-03T00:00:00Z', True)
+        self.assertEqual(self.removed(), {'old'})
+
+    def test_a_device_that_syncs_again_is_back(self):
+        self.note('one', '2026-07-01T00:00:00Z', True)
+        self.write('old', 'meta.json', {'lastSync': '2026-07-01T00:00:01Z'})
+        self.assertEqual(self.removed(), set())
+
+    def test_damaged_notes_hide_nothing(self):
+        for strange in ([], 'x', {'old': True}, {'old': {'at': 5, 'removed': True}}, {'old': {'at': '2026-07-01T00:00:00Z', 'removed': 'yes'}}):
+            self.write('one', 'removed.json', strange)
+            self.assertEqual(self.removed(), set(), strange)
+        (self.data / 'devices/one/removed.json').write_text('{"old": ')
+        self.assertEqual(self.removed(), set())
+
+    def test_restoring_works_although_another_clock_is_ahead(self):
+        self.note('two', '2099-01-01T00:00:00Z', True)
+        with patch.object(app, 'sync_lock_path', return_value=str(self.data / 'lock')), patch.object(app, 'commit_devices'), \
+                patch.object(app, 'read_health', return_value={}), patch.object(app, 'write_health'), patch.object(app, 'has_remote', return_value=False):
+            app.mark_devices({'deviceId': 'one'}, str(self.data), ['old'], False)
+        self.assertEqual(self.removed(), set())
+
+    def test_the_mark_appears_after_twenty_quiet_days_and_never_for_retired_ones(self):
+        synced = datetime(2026, 6, 1, tzinfo=timezone.utc)
+        self.assertEqual(app.stale_devices(str(self.data), synced + timedelta(days=19, hours=23)), [])
+        self.assertEqual(app.stale_devices(str(self.data), synced + timedelta(days=20)), ['old', 'one', 'two'])
+        self.note('one', '2026-06-10T00:00:00Z', True)
+        self.assertEqual(app.stale_devices(str(self.data), synced + timedelta(days=20)), ['one', 'two'])
 
 
 class PurgeTests(unittest.TestCase):
