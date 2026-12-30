@@ -16,7 +16,7 @@ effect. They are stored in `~/.config/ccfleet/config.json`, and each machine has
 | Pull before reports | `autoPull` | `true` | off: like `--no-pull` |
 | Automatic ccfleet updates | `autoUpdate` | `true` | [Updating](updating.md) |
 | Automatic ccusage updates | `autoUpdateCcusage` | `null` | `null` follows `fleet.json` in the data repo |
-| Default report period | `reportPeriod` | `"daily"` | the first view; also `"weekly"`, `"monthly"` |
+| Default report period | `reportPeriod` | `"daily"` | the first view, and the period of `ccfleet graph`; also `"weekly"`, `"monthly"`, `"lifetime"` |
 | Report timezone | `reportTimezone` | `""` | a name such as `"Europe/London"`; empty is the system's |
 | Graph metric | `graphMetric` | `"cost"` | or `"tokens"` |
 | Graph periods | `graphPeriods` | `14` | 1 to 366 |

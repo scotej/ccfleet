@@ -134,6 +134,23 @@ class DashboardTests(unittest.TestCase):
         self.assertIn(b'a=p', moved)
         self.assertLess(len(moved), 60000)
 
+    def test_no_picture_stays_behind_when_the_columns_change_width(self):
+        """Every picture on screen is the one that would be drawn now."""
+        screen, shown = Screen(), {}
+        painter, screen.board.rows = screen.painter, app.demo_views(NOW)
+        painter.cell = (18, 38)
+        for key in ('down', '2', 'end', 't', '4', 'down', 'f', '1', 'c', '3', 'c', 'x', '6', '7'):
+            screen.board.press(key)
+            screen.draw(166, 52)
+            for name, (_x, _y, cols, rows, _depth, full, draw) in painter.wanted.items():
+                canvas = app.Canvas(cols * painter.cell[0], rows * painter.cell[1])
+                draw(canvas)
+                if name in shown and shown[name][0] == (cols, rows, full):
+                    self.assertTrue(shown[name][1] == canvas.rows, '%s is stale after %s' % (name, key))
+                else:
+                    shown[name] = ((cols, rows, full), canvas.rows)
+            shown = {name: kept for name, kept in shown.items() if name in painter.wanted}
+
     def test_totals_filters_and_fast_share_come_from_the_same_rows(self):
         screen = Screen()
         rows = screen.board.view('daily')
@@ -170,6 +187,150 @@ class DashboardTests(unittest.TestCase):
         rows = app.report_rows(documents()['blocks'], 'blocks', NOW)
         self.assertEqual((len(rows), rows[0]['live'], rows[0]['family'], rows[0]['tokens']), (24, True, 'Claude', 100))
         self.assertEqual(rows[0]['facts'], [('Spending per hour', 9), ('On course for', 30)])
+        screen = Screen()
+        screen.board.switch('blocks')
+        screen.draw(150, 44)
+        self.assertRegex('\n'.join(screen.text()), r'–\d\d:\d\d')
+        self.assertNotRegex('\n'.join(screen.text()), r'–\d\d:\d\d +●')
+
+    def test_a_tiny_share_never_becomes_a_stray_line_beside_its_bar(self):
+        red, pink, green, blue = (200, 0, 0), (200, 90, 90), (0, 200, 0), (0, 0, 200)
+
+        def drawn(length, *parts):
+            """The bar as the runs of colour a terminal would show, left to right."""
+            canvas = app.Canvas(length + 20, 18)
+            canvas.segments(10, 0, 10 + length, 18, parts, 3, 7)
+            middle, runs = canvas.rows[9], []
+            for x in range(canvas.width):
+                pixel = tuple(middle[x * 4:x * 4 + 3]) if middle[x * 4 + 3] else None
+                if runs and runs[-1][0] == pixel:
+                    runs[-1][1] += 1
+                else:
+                    runs.append([pixel, 1])
+            corners = [canvas.rows[y][x * 4 + 3] for y in (0, 17) for x in (10, 9 + length)]
+            return runs[1:-1], corners
+
+        # One pixel of another family used to float three pixels past a square end.
+        self.assertEqual(drawn(256, (190, red, 'a'), (62, pink, 'a'), (1.2, green, 'b'))[0], [[red, 193], [pink, 63]])
+        self.assertEqual(drawn(200, (100, red, 'a'), (2, green, 'b'), (100, blue, 'c'))[0], [[red, 97], [None, 3], [blue, 100]])
+        self.assertEqual(drawn(200, (100, red, 'a'), (1, pink, 'a'), (99, red, 'a'))[0], [[red, 200]])
+        self.assertEqual(drawn(200, (180, red, 'a'), (20, green, 'b'))[0], [[red, 177], [None, 3], [green, 20]])
+        # The gaps alone used to fill a short bar and hide its largest part.
+        self.assertEqual(drawn(6, (3, red, 'a'), (2, green, 'b'), (2, blue, 'c'))[0], [[red, 6]])
+        self.assertEqual(drawn(4, (1, green, 'b'), (1, blue, 'c'))[0], [[green, 4]])
+        for parts in (((1, red, 'a'),), ((190, red, 'a'), (3, pink, 'a')), ((3, pink, 'a'), (190, red, 'a'), (1, green, 'b'))):
+            runs, corners = drawn(200, *parts)
+            self.assertEqual(sum(size for _, size in runs), 200)
+            self.assertEqual(corners, [0] * 4, 'every end is round, however thin its last part')
+        for length in (2, 5, 9, 40, 333.3):
+            for amounts in ((5, 1, 1, 1), (1, 1, 1, 1), (0, 0, 3, 90), (1e9, 1, 1e8, 1)):
+                spans = app.bar_spans(list(zip(amounts, (red, pink, green, blue), 'aabc')), length, 3)
+                self.assertEqual(spans[0][0], 0)
+                self.assertAlmostEqual(spans[-1][1], length)
+                for (_, stop, _), (start, _, _) in zip(spans, spans[1:]):
+                    self.assertIn(round(start - stop, 6), (0, 3))
+        self.assertEqual(app.bar_spans([], 100, 3), [])
+
+    def test_lifetime_adds_up_the_days_and_splits_them_by_model(self):
+        screen = Screen()
+        board = screen.board
+        days = board.view('daily')
+        board.switch('lifetime')
+        rows = board.view()
+        self.assertEqual([r['title'] for r in rows], ['All models', 'Opus 5.6', 'GPT-6.3 Astra', 'GLM-5.4'])
+        for key in ('cost', 'tokens', 'inputTokens'):
+            self.assertAlmostEqual(rows[0][key], sum(d[key] for d in days))
+            self.assertAlmostEqual(rows[0][key], sum(r[key] for r in rows[1:]))
+        self.assertEqual(dict(rows[0]['facts']), {'First used': '21 Nov 2026', 'Last used': '30 Dec 2026', 'Active days': '39'})
+        screen.draw(150, 44)
+        text = '\n'.join(screen.text())
+        self.assertIn('AUD since 21 November 2026', text)
+        self.assertIn('Cumulative spend (AUD)', text)
+        self.assertIn('3 models', text)
+        self.assertNotIn('all time', text, 'the headline is that number')
+        total = board.spend(rows[0]['cost'])
+        self.assertEqual(board.story()[0], total)
+        self.assertFalse([t for t in board.targets if t[4][0] == 'row' and t[1] < 20], 'days in the chart are not rows of the list')
+
+        curve = [sum(board.amount(row) for _, row in board.points(rows)[:n + 1]) for n in range(40)]
+        self.assertAlmostEqual(curve[-1], rows[0]['cost'] * 1.5)
+        board.press('down')
+        board.press('down')
+        screen.draw(150, 44)
+        self.assertIn('Cumulative spend (AUD) on GPT-6.3 Astra', '\n'.join(screen.text()))
+        self.assertAlmostEqual(sum(board.amount(row) for _, row in board.points(rows)), 5.0 * 39 * 1.5)
+        self.assertEqual(board.story()[1], 'AUD on GPT-6.3 Astra, %d%% of your lifetime total' % round(100 * 5 * 39 / rows[0]['cost']))
+        board.press('f')
+        self.assertEqual([r['title'] for r in board.view()], ['All models', 'Opus 5.6'])
+        screen.draw(150, 44)                                # the selection was past the end of this list
+
+    def test_lifetime_runs_up_to_today_and_needs_no_report_of_its_own(self):
+        screen = Screen()
+        board = screen.board
+        board.rows = {'daily': app.report_rows({'daily': [record('2025-12-28', model('claude-opus-5-6', 4.0, 100))]}, 'daily', NOW)}
+        board.switch('lifetime')
+        points = board.points(board.view())
+        self.assertEqual((points[0][1]['day'], points[-1][1]['day']), (datetime.date(2025, 12, 28), NOW.date()))
+        self.assertEqual(board.axis_label(points[0][1], 0), '28 Dec 2025')
+        self.assertEqual(board.axis_label(points[-1][1], 0), '30 Dec')
+        for size in ((150, 44), (80, 24), (40, 12)):
+            screen.draw(*size)
+        board.rows, board.errors = {}, {'daily': 'ccusage is missing'}
+        screen.draw(150, 44)
+        self.assertIn('ccusage is missing', '\n'.join(screen.text()))
+        self.assertEqual({app.report_for(kind) for kind in KINDS}, set(KINDS) - {'lifetime'})
+
+    def test_every_view_has_a_tab_and_a_number(self):
+        for cols in (37, 44, 60, 63, 72, 80, 96, 150):
+            screen = Screen(pixels=False)
+            screen.draw(cols, 30)
+            self.assertEqual([t[4][1] for t in screen.board.targets if t[4][0] == 'tab'], KINDS, cols)
+        for number, kind in enumerate(KINDS, 1):
+            screen.board.press(str(number))
+            self.assertEqual(screen.board.kind, kind)
+        screen.board.problems = ['Syncing needs attention: ccfleet status']
+        for cols in range(60, 160):                         # the note must not lose its place to the longer tab bar
+            screen.draw(cols, 30)
+            self.assertIn('▲ Sync', screen.text()[1], cols)
+            self.assertEqual([t[4][1] for t in screen.board.targets if t[4][0] == 'tab'], KINDS, cols)
+
+    def test_a_status_is_always_somewhere_on_the_screen_and_whole(self):
+        screen = Screen(pixels=False)
+        screen.board.stale = 1
+        for status in ('Removing…', 'Not in the demo', 'Syncing this device…', 'Sync failed: no remote'):
+            for cols in range(36, 201):
+                screen.board.status = status
+                screen.draw(cols, 30)
+                self.assertIn(status, screen.text()[1] + screen.text()[-1], cols)
+
+    def test_lifetime_shows_the_newest_model_and_never_a_false_share(self):
+        """A year of one model, and two others that were only used today."""
+        today = NOW.date()
+        rows = [record((today - datetime.timedelta(days=i)).isoformat(), model('claude-opus-5-5', 20.0, 1000),
+                       *[model('claude-opus-5-6', 150.0, 500), model('mystery-9', 0, 4000, missingPricing=True)] * (not i)) for i in range(365)]
+        for pixels in (False, True):
+            screen = Screen(pixels)
+            board = screen.board
+            board.rows = {'daily': app.report_rows({'daily': rows}, 'daily', NOW)}
+            board.switch('lifetime')
+            board.press('down')
+            board.press('down')
+            screen.draw(100, 30)
+            self.assertEqual(board.story()[1], 'AUD on Opus 5.6, 2% of your lifetime total')
+            if not pixels:
+                self.assertRegex('\n'.join(screen.text()[6:14]), '[▁▂▃▄▅▆▇█]', 'the last column is today')
+            board.press('down')
+            screen.draw(100, 30)
+            self.assertEqual(board.story()[1], 'AUD on Mystery 9, which has no known price')
+            self.assertRegex('\n'.join(screen.text()), r'Mystery 9 .*no price')
+            board.press('t')
+            self.assertIn('of your lifetime total', board.story()[1], 'its tokens are known')
+            board.press('t')
+            board.press('f')
+            board.press('home')
+            board.press('down')
+            screen.draw(100, 30)
+            self.assertEqual(board.story()[1], 'AUD on Opus 5.5, 98% of your Claude total')
 
     def test_character_chart_shows_the_smaller_part_of_a_stack(self):
         screen = Screen(pixels=False)

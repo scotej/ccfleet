@@ -124,7 +124,7 @@ def sudo_owner():
 
 SUDO_OWNER = sudo_owner()
 APP = "ccfleet"
-__version__ = "1.12.0"
+__version__ = "1.13.0"
 HOME = os.path.expanduser("~")
 CONFIG_PATH = os.path.join(HOME, ".config", APP, "config.json")
 STATE_PATH = os.path.join(HOME, ".local", "state", APP, "sync-state.json")
@@ -4466,13 +4466,12 @@ def cmd_graph(argv):
     cfg, argv = report_options(load_config(), list(argv))
     if any(a in ("--color", "--no-color") for a in argv):
         configure_color(cfg)
-    period = cfg.get("reportPeriod", "daily")
+    period, chosen = cfg.get("reportPeriod", "daily"), False
     if argv and argv[0] in GRAPH_VIEWS:
-        period, argv = argv[0], argv[1:]
+        period, argv, chosen = argv[0], argv[1:], True
     if "--lifetime" in argv:
-        period = "lifetime"
+        period, chosen = "lifetime", True
         argv.remove("--lifetime")
-    lifetime = period == "lifetime"
     tokens = "--tokens" in argv or ("--cost" not in argv and cfg.get("graphMetric") == "tokens")
     argv = [a for a in argv if a not in ("--tokens", "--cost")]
     if not tokens and "--no-cost" in argv:
@@ -4490,6 +4489,9 @@ def cmd_graph(argv):
             limits[key] = value
         else:
             forwarded.append(arg)
+    if limits and not chosen and period == "lifetime":
+        period = "daily"                   # only the default view, and it has no range
+    lifetime = period == "lifetime"
     if lifetime and limits:
         raise ValueError("Lifetime shows all history through now; use daily, weekly or monthly for date filters.")
     now = graph_now(forwarded)
@@ -5657,8 +5659,8 @@ def validate_settings(cfg):
     count = cfg.get("graphPeriods", 14)
     if isinstance(count, bool) or not isinstance(count, int) or not 1 <= count <= 366:
         raise ValueError("Graph periods must be between 1 and 366.")
-    if cfg.get("reportPeriod", "daily") not in GRAPH_PERIODS:
-        raise ValueError("Report period must be daily, weekly or monthly.")
+    if cfg.get("reportPeriod", "daily") not in GRAPH_VIEWS:
+        raise ValueError("Report period must be daily, weekly, monthly or lifetime.")
     if cfg.get("graphMetric", "cost") not in ("cost", "tokens"):
         raise ValueError("Graph metric must be cost or tokens.")
     if cfg.get("reportTimezone"):
@@ -5866,7 +5868,7 @@ def settings_screen():
             elif key == "syncTime":
                 draft[key] = validate_sync_time(ask("Daily sync time (HH:MM, local)", draft.get(key, "00:00")))
             elif key in ("reportPeriod", "graphMetric"):
-                values = GRAPH_PERIODS if key == "reportPeriod" else ("cost", "tokens")
+                values = GRAPH_VIEWS if key == "reportPeriod" else ("cost", "tokens")
                 selected = menu(fields[picked][1], [(v.capitalize(), "") for v in values], values.index(draft[key]))
                 if selected is not None:
                     draft[key] = values[selected]
@@ -5983,7 +5985,7 @@ def home_menu(session):
                 if selected in (0, 1):
                     periods = GRAPH_VIEWS if selected == 1 else GRAPH_PERIODS + ("session", "blocks")
                     period = menu("Graph period" if selected else "Table period", [(p.capitalize(), "") for p in periods],
-                                  periods.index(cfg["reportPeriod"]))
+                                  periods.index(cfg["reportPeriod"]) if cfg["reportPeriod"] in periods else 0)
                     if period is None:
                         continue
                     action = (lambda: cmd_graph([periods[period]])) if selected == 1 else (
@@ -6909,7 +6911,7 @@ MODEL_LINES = {
     "max": (-3, -.04), "plus": (3, .03), "turbo": (6, .07), "coder": (-6, .02), "air": (5, .08)}
 TOKEN_KINDS = (("Input", "inputTokens"), ("Output", "outputTokens"),
                ("Cache write", "cacheCreationTokens"), ("Cache read", "cacheReadTokens"))
-WARNING_HUE, GOOD_HUE = (250, 178, 25), (12, 163, 12)
+WARNING_HUE = (250, 178, 25)
 
 
 def model_family(name):
@@ -7020,10 +7022,32 @@ def clip_text(text, width):
     return "".join(kept) + "…" if width > 0 else ""
 
 
-def visible_parts(parts, pixels):
-    """Leave out parts too thin to draw, so the ends that show stay rounded."""
-    total = sum(part[0] for part in parts)
-    return [part for part in parts if part[0] > 0 and part[0] / total * pixels >= 1]
+def bar_spans(parts, length, gap):
+    """Lay out one bar of (amount, colour, family) parts: (start, stop, colour) each.
+
+    Only a change of family leaves a gap: sibling shades sit flush, so a bar stays
+    one shape. A family too small to stand clear of its gap is left out, or it
+    would be a stray line next to the bar; so is a shade thinner than a gap."""
+    runs = []
+    for part in parts:
+        if part[0] > 0:
+            if not runs or runs[-1][-1][2] != part[2]:
+                runs.append([])
+            runs[-1].append(part)
+    sizes = [sum(part[0] for part in run) for run in runs]
+    thin = gap / length * sum(sizes)
+    kept = [n for n, size in enumerate(sizes) if size >= 3 * thin or n == sizes.index(max(sizes))]
+    total, seen, spans = sum(sizes[n] for n in kept), 0, []
+    for n in kept:
+        shades = [part for part in runs[n] if part[0] >= thin] or [max(runs[n], key=lambda part: part[0])]
+        edge, room = length * seen / total, length * sizes[n] / total
+        wall, shown = edge + room - (gap if n != kept[-1] else 0), sum(part[0] for part in shades)
+        for amount, rgb, _family in shades:
+            stop = min(wall, edge + room * amount / shown)
+            spans.append((edge, stop, rgb))
+            edge = stop
+        seen += sizes[n]
+    return spans
 
 
 class Canvas:
@@ -7056,51 +7080,43 @@ class Canvas:
         row[i:i + 4] = bytes([int(round((c * alpha + row[i + n] * under) / out))
                               for n, c in enumerate(rgb)] + [int(round(out * 255))])
 
-    def rect(self, x0, y0, x1, y1, rgb, radius=0, corners="tlrb"):
-        """Filled rectangle. corners: t = top pair, b = bottom pair, l and r
-        limit the rounding to one side when only one of them is given."""
+    def rect(self, x0, y0, x1, y1, rgb, radius=0, bottom=True):
+        """Filled rectangle. Without `bottom`, only its top corners are rounded."""
         x0, y0 = max(0, int(round(x0))), max(0, int(round(y0)))
         x1, y1 = min(self.width, int(round(x1))), min(self.height, int(round(y1)))
         if x1 <= x0 or y1 <= y0:
             return
-        top, bottom = "t" in corners, "b" in corners
-        left, right = "l" in corners, "r" in corners
-        radius = int(min(radius, (x1 - x0) / (2 if left and right else 1),
-                         (y1 - y0) / (2 if top and bottom else 1)))
+        radius = int(min(radius, (x1 - x0) / 2, (y1 - y0) / (2 if bottom else 1)))
         pixel = bytes(rgb) + b"\xff"
         solid = pixel * (x1 - x0)
         for y in range(y0, y1):
-            curved = (top and y - y0 < radius) or (bottom and y1 - 1 - y < radius)
-            a, b = (radius if curved and left else 0), (radius if curved and right else 0)
-            self.rows[y][(x0 + a) * 4:(x1 - b) * 4] = solid[:(x1 - x0 - a - b) * 4]
+            side = radius if y - y0 < radius or (bottom and y1 - 1 - y < radius) else 0
+            self.rows[y][(x0 + side) * 4:(x1 - side) * 4] = solid[:(x1 - x0 - 2 * side) * 4]
         if radius < 1:
             return
         for j, line in enumerate(self.corner(radius)):
             for i, cover in enumerate(line):
-                for used, y in ((top, y0 + j), (bottom, y1 - 1 - j)):
-                    if used and left:
-                        self.blend(x0 + i, y, rgb, cover)
-                    if used and right:
-                        self.blend(x1 - 1 - i, y, rgb, cover)
+                for y in (y0 + j, y1 - 1 - j)[:2 if bottom else 1]:
+                    self.blend(x0 + i, y, rgb, cover)
+                    self.blend(x1 - 1 - i, y, rgb, cover)
+
+    def trim(self, x0, y0, x1, y1, radius, bottom=True):
+        """Round the corners of what is drawn there as one shape, however thin
+        the parts at its ends are."""
+        x0, y0 = max(0, int(round(x0))), max(0, int(round(y0)))
+        x1, y1 = min(self.width, int(round(x1))), min(self.height, int(round(y1)))
+        radius = int(min(radius, (x1 - x0) / 2, (y1 - y0) / (2 if bottom else 1)))
+        for j, line in enumerate(self.corner(radius) if radius > 0 else ()):
+            for i, cover in enumerate(line):
+                for y in (y0 + j, y1 - 1 - j)[:2 if bottom else 1]:
+                    for x in (x0 + i, x1 - 1 - i):
+                        self.rows[y][x * 4 + 3] = int(round(self.rows[y][x * 4 + 3] * cover))
 
     def segments(self, x0, y0, x1, y1, parts, gap, radius):
-        """One bar split into (amount, colour, family) parts. Only a change of
-        family leaves a gap: sibling shades sit flush, so a bar stays one shape."""
-        parts = visible_parts(parts, x1 - x0)
-        total = sum(part[0] for part in parts)
-        if not total or x1 - x0 < 1:
-            return
-        # A sliver keeps its place in the bar without pushing the others around.
-        edge, seen = x0, 0
-        for index, (amount, rgb, family) in enumerate(parts):
-            seen += amount
-            end = x0 + (x1 - x0) * seen / total
-            last = index == len(parts) - 1
-            stop = end if last or parts[index + 1][2] == family else end - gap
-            if stop - edge >= 1:
-                sides = ("l" if index == 0 else "") + ("r" if last else "")
-                self.rect(edge, y0, stop, y1, rgb, radius if sides else 0, "tb" + sides)
-            edge = end
+        """One horizontal bar split into (amount, colour, family) parts."""
+        for start, stop, rgb in bar_spans(parts, x1 - x0, gap):
+            self.rect(x0 + start, y0, x0 + stop, y1, rgb)
+        self.trim(x0, y0, x1, y1, radius)
 
     def curve(self, heights, rgb, wash, thickness):
         """A rising line over a soft fill. heights: one y pixel per column."""
@@ -7486,6 +7502,29 @@ def add_rows(rows):
     return total
 
 
+def lifetime_rows(days):
+    """All of the daily rows as one, then each model's part of them, the most
+    expensive first. Days come newest first."""
+    if not days:
+        return []
+    def row(total, title, used):
+        first, last = (d.strftime("%d %b %Y").lstrip("0") for d in (used[-1], used[0]))
+        return dict(total, title=title, long=title, facts=[("First used", first), ("Last used", last),
+                                                           ("Active days", str(len(used)))])
+    total, used = add_rows(days), {}
+    for day in days:
+        for name in {m["name"] for m in day["models"]}:
+            used.setdefault(name, []).append(day["day"])
+    return [row(total, "All models", [d["day"] for d in days])] + [
+        row(dict(m, models=[m]), model_title(m["name"]), used[m["name"]])
+        for m in sorted(total["models"], key=lambda m: m["cost"], reverse=True)]
+
+
+def report_for(view):
+    """The report a dashboard view is made from. Lifetime adds up the days."""
+    return "daily" if view == "lifetime" else view
+
+
 def period_title(day, period, today, long=False):
     if period == "monthly":
         return day.strftime("%B %Y")
@@ -7562,6 +7601,8 @@ def sheet_columns(kind, code, full=True):
         return [("title", "Device", 12, 0, False), ("synced", "Last sync", 11, 1, False), bar, cost,
                 ("tokens", "Tokens", 7, 1, True), ("used", "Last used", 9, 3, False),
                 ("platform", "System", 13, 5, False), ("version", "ccfleet", 7, 4, False)]
+    if kind == "lifetime":
+        return [("title", "Model", 16, 0, False), bar, cost] + (_NUMBERS if full else _NUMBERS[:1])
     heading, least = {"weekly": ("Week", 15), "monthly": ("Month", 14)}.get(kind, ("Day", 11))
     return [("title", heading, least, 0, False), bar, cost] + numbers
 
@@ -7739,10 +7780,10 @@ def decode_keys(data):
 class Dashboard:
     """State and layout of the full-window view. It only draws from rows it was
     given, so it can be rendered without a terminal or a fleet."""
-    TABS = (("daily", "Daily"), ("weekly", "Weekly"), ("monthly", "Monthly"),
+    TABS = (("daily", "Daily"), ("weekly", "Weekly"), ("monthly", "Monthly"), ("lifetime", "Lifetime"),
             ("session", "Sessions"), ("blocks", "Blocks"), ("devices", "Devices"))
     KEYS = (("←→", "view"), ("↑↓", "select"), ("f", "filter"), ("?", "all keys"), ("q", "quit"))
-    HELP = (("← →  Tab  1–6", "switch view"), ("↑ ↓  PgUp PgDn", "move the selection"),
+    HELP = (("← →  Tab  1–7", "switch view"), ("↑ ↓  PgUp PgDn", "move the selection"),
             ("Home  End", "first or last row"), ("Enter", "details of the selected row"),
             ("t", "measure cost or tokens"), ("c", "per period or cumulative"),
             ("f", "one model family at a time"), ("x", "every column, or just the essentials"), ("o", "sort sessions by cost or time"), ("d", "in Devices: remove or restore one"),
@@ -7769,12 +7810,14 @@ class Dashboard:
     def view(self, kind=None):
         """Rows of a view after the family filter and session order."""
         kind = kind or self.kind
-        rows = self.rows.get(kind)
+        rows = self.rows.get(report_for(kind))
         if rows is None:
             return None
         if kind == "devices":
             return [r for r in rows if self.full or not r.get("removed")]
         rows = [r for r in (only_family(r, self.family) for r in rows) if r]
+        if kind == "lifetime":
+            return lifetime_rows(rows)
         if kind == "session":
             epoch = datetime.fromtimestamp(0, timezone.utc)
             rows.sort(key=lambda r: (r["when"] or epoch) if self.by_time else r["cost"], reverse=True)
@@ -7782,16 +7825,25 @@ class Dashboard:
 
     def points(self, rows):
         """Oldest first, with idle periods kept as empty slots: (row index, row)."""
-        order = list(enumerate(rows))
-        if self.kind not in GRAPH_PERIODS:
+        order, period = list(enumerate(rows)), report_for(self.kind)
+        if self.kind == "lifetime":
+            # Its list has models, but its curve runs over the days up to today.
+            name = rows[self.selected.get(self.kind, 0)].get("name")
+            order = [(None, r if name is None else dict(
+                {key: sum(m[key] for m in r["models"] if m["name"] == name) for key in ("cost", "tokens")}, day=r["day"]))
+                for r in self.view("daily")]
+        elif period not in GRAPH_PERIODS:
             return order if self.kind in ("session", "devices") else order[::-1]
         out, expected = [], None
         for index, row in reversed(order):
             while expected and expected < row["day"]:
                 out.append((None, {"day": expected}))
-                expected = shift_period(expected, self.kind)
+                expected = shift_period(expected, period)
             out.append((index, row))
-            expected = shift_period(row["day"], self.kind)
+            expected = shift_period(row["day"], period)
+        while self.kind == "lifetime" and expected <= self.now.date():
+            out.append((None, {"day": expected}))
+            expected = shift_period(expected, period)
         return out
 
     def amount(self, row):
@@ -7910,10 +7962,18 @@ class Dashboard:
     def draw_header(self, x, y, width):
         paint, theme, frame = self.painter, self.painter.theme, self.painter.frame
         end = x + width
-        if width >= 78:
+        other = self.label or (self.problems[0] if self.problems else "")
+        titles = [title for _, title in self.TABS]
+        needed = sum(map(len, titles)) + 2 * len(titles)
+        # A note needs 16 columns. It matters more than the name, wide gaps or whole titles.
+        gap = int(width >= needed + len(titles) + 16)
+        if width >= needed + len(titles) + 16 + 10:
             x = frame.text(x + 1, y, "ccfleet", theme.strong, bold=True) + 2
-        for number, (kind, title) in enumerate(self.TABS):
-            title = title if width >= 52 else {"Daily": "Day", "Weekly": "Week", "Monthly": "Month"}.get(title, title[:4])
+        if width < needed + (16 if other or self.status else 0):
+            titles = [{"Daily": "Day", "Weekly": "Week", "Monthly": "Month"}.get(title, title[:4]) for title in titles]
+            if width < sum(map(len, titles)) + 2 * len(titles):
+                titles = [title[:3] for title in titles]
+        for (kind, _), title in zip(self.TABS, titles):
             size = text_cells(title) + 2
             if x + size > end:
                 break
@@ -7922,15 +7982,15 @@ class Dashboard:
                 self.highlight("tab", x, y, size, 1)
             frame.text(x + 1, y, title, theme.strong if active else theme.muted, bold=active)
             self.targets.append((x, y, size, 1, ("tab", kind)))
-            x += size + (1 if width >= 70 else 0)
+            x += size + gap
             if kind == "devices" and self.stale:
                 frame.text(x, y, "▲", WARNING_HUE)
         # News that would be cut short up here is for the foot. "Loading…" is
         # not worth the keys: the empty view says the same.
-        fits = text_cells(self.status) <= end - x - 5
+        fits = end - x >= 16 and text_cells(self.status) <= end - x - 5
         self.below = not fits and self.status not in ("", "Loading…")
         status = self.status if fits and not self.below else ""
-        note = status or self.label or (self.problems[0] if self.problems else "")
+        note = status or other
         if note and end - x >= 16:
             note = clip_text(note, end - x - 5)
             at = frame.text(end - 1 - text_cells(note), y, note, theme.soft) - text_cells(note)
@@ -7973,6 +8033,11 @@ class Dashboard:
             elif usual:
                 where += (", %.1f× your usual %s" % (ratio, noun) if ratio >= 2 else ", about your usual " + noun if .9 <= ratio <= 1.1
                           else ", %d%% %s your usual %s" % (abs(round(ratio * 100 - 100)), "above" if ratio > 1 else "below", noun))
+        elif self.kind == "lifetime":
+            share = 100 * row[self.metric] / (rows[0][self.metric] or 1)
+            where = "since %d %s" % (days[-1]["day"].day, days[-1]["day"].strftime("%B %Y")) if not index else "on " + row["title"] + (
+                ", which has no known price" if row["unpriced"] and not row[self.metric] else ", %s of your %s total" % (
+                    "%d%%" % round(share) if share >= 1 or not share else "under 1%", self.family or "lifetime"))
         elif self.kind == "session":
             where = "in one session, last active " + row["title"]
         elif self.kind == "blocks":
@@ -7981,8 +8046,10 @@ class Dashboard:
             where = "from %s, synced %s" % (row["title"], row["synced"])
         month = [r for r in days if (r["day"].year, r["day"].month) == (today.year, today.month)]
         rest = [say([r for r in days if r["day"] == today]) + " today", "%s in %s" % (say(month), today.strftime("%B")), say(days) + " all time"]
-        if row.get("day") == today and self.kind == "daily" or self.kind == "monthly" and index == 0:
-            rest.pop(0 if self.kind == "daily" else 1)
+        said = 0 if self.kind == "daily" and row["day"] == today else (
+            {"monthly": 1, "lifetime": 2}.get(self.kind) if index == 0 else None)
+        if said is not None:                          # the headline already gives this one
+            rest.pop(said)
             rest += [short_count(sum(r["tokens"] for r in days)) + " tokens"][:0 if tokens else 1]
         return say([row], short=False), unit + " " + where, "  ·  ".join(rest)
 
@@ -8013,7 +8080,7 @@ class Dashboard:
     def draw_empty(self, x, y, width, height, rows):
         theme, frame = self.painter.theme, self.painter.frame
         self.box("main", x, y, width, height)
-        error = self.errors.get(self.kind)
+        error = self.errors.get(report_for(self.kind))
         text = "Could not load this view" if error else "Loading usage…" if rows is None else (
             "No %susage recorded here yet." % (self.family + " " if self.family else ""))
         middle = y + height // 2 - (1 if error else 0)
@@ -8041,11 +8108,11 @@ class Dashboard:
         self.box("chart", x, y, width, height)
         noun = "tokens" if self.metric == "tokens" else "spend (%s)" % self.money.code
         what = {"daily": "per day", "weekly": "per week", "monthly": "per month", "session": "per session, highest first",
-                "blocks": "per 5-hour block", "devices": "per device"}[self.kind]
+                "blocks": "per 5-hour block", "devices": "per device"}.get(self.kind, "")
         if self.kind == "session" and self.by_time:
             what = "per session, latest first"
-        cumulative = self.cumulative and self.kind in GRAPH_PERIODS
-        title = "Cumulative " + noun if cumulative else noun.capitalize().replace(self.money.code.lower(), self.money.code) + " " + what
+        cumulative = self.kind == "lifetime" or self.cumulative and self.kind in GRAPH_PERIODS
+        title = "Cumulative " + noun + (" on " + rows[index]["title"] if self.kind == "lifetime" and index else "") if cumulative else noun.capitalize().replace(self.money.code.lower(), self.money.code) + " " + what
         frame.text(x + 2, y + 1, title, theme.muted, width=width - 4)
         points = self.points(rows)
         air = 1 if height >= 11 else 0
@@ -8114,7 +8181,8 @@ class Dashboard:
         if not paint.pixels:
             if cumulative:
                 for i in range(cols):
-                    value = values[min(len(values) - 1, int((i + .5) / slot))]
+                    # The last period a column covers, so the newest is always there.
+                    value = values[max(0, -(-(i + 1) * len(values) // cols) - 1)]
                     self.stack(left + i, top + lines - 1, value / peak * span * 8, [(1, theme.tokens[1], "")])
                 return
             thick = max(1, min(6, int(slot) - (1 if slot >= 2 else 0)))
@@ -8158,29 +8226,20 @@ class Dashboard:
         first, last = int(place * slot), min(cols, int(math.ceil((place + 1) * slot)))
         offset = place * slot_px - first * cell_w
         wide = max(thick + 4 * scale, min(slot_px, thick + 12 * scale))
-        paint.layer("band", left + first, top, max(1, last - first), lines, -20, ("band", round(offset, 2), round(wide, 2)),
+        paint.layer("band", left + first, top, max(1, last - first), lines, -20, ("band", round(offset, 2), round(wide, 2), round(slot_px, 2)),
                     lambda canvas: canvas.rect(offset + (slot_px - wide) / 2, 0, offset + (slot_px + wide) / 2, base,
-                                               theme.pill, 5 * scale, "tlr"))
+                                               theme.pill, 5 * scale, bottom=False))
         stacks = [bar_parts(row, self.metric, theme) if "cost" in row else [] for _, row in points]
         gap = max(1, round(1.5 * scale))
         def draw(canvas):
             for i, parts in enumerate(stacks):
-                total = sum(part[0] for part in parts)
-                if not total:
+                if not sum(part[0] for part in parts):
                     continue
                 tall = max(2 * scale, values[i] / peak * reach)
-                parts = visible_parts(parts, tall)
-                total = sum(part[0] for part in parts)
-                x0, foot, seen = i * slot_px + (slot_px - thick) / 2, base, 0
-                for n, (amount, rgb, family) in enumerate(parts):
-                    seen += amount
-                    head = base - tall * seen / total
-                    final = n == len(parts) - 1
-                    air = 0 if final or parts[n + 1][2] == family else gap
-                    if foot - head - air >= 1:
-                        canvas.rect(x0, head + air, x0 + thick, foot, rgb,
-                                    min(4 * scale, thick / 2) if final else 0, "tlr")
-                    foot = head
+                x0 = i * slot_px + (slot_px - thick) / 2
+                for start, stop, rgb in bar_spans(parts, tall, gap):
+                    canvas.rect(x0, base - stop, x0 + thick, base - start, rgb)
+                canvas.trim(x0, base - tall, x0 + thick, base, 4 * scale, bottom=False)
         paint.layer("marks", left, top, cols, lines, -10, (tuple(map(tuple, stacks)), tuple(values), peak, span), draw)
 
     def stack(self, x, base, eighths, parts):
@@ -8210,6 +8269,9 @@ class Dashboard:
             day = row["day"]
             return day.strftime("%b" if self.kind == "monthly" and day.month != 1 else "%b %Y") if self.kind == "monthly" else (
                 "%d %s" % (day.day, day.strftime("%b")))
+        if self.kind == "lifetime":
+            day = row["day"]
+            return "%d %s" % (day.day, day.strftime("%b" if day.year == self.now.year else "%b %Y"))
         if self.kind == "blocks":
             return "%d %s" % (row["when"].day, row["when"].strftime("%b")) if row.get("when") else ""
         if self.kind == "devices":
@@ -8269,10 +8331,9 @@ class Dashboard:
                     frame.text(x + at, line, "▲", WARNING_HUE)
                 if row.get("removed"):
                     ink = theme.muted
-                frame.text(x + 2 + at, line, cell_text(row, key, self.money), ink,
+                text = "no price" if key == "cost" and row.get("unpriced") and not row["cost"] else cell_text(row, key, self.money)
+                frame.text(x + 2 + at, line, text, ink,
                            bold=main and key != "title" or chosen and key == "title", width=size, right=right)
-                if key == "title" and row.get("live"):
-                    frame.text(x + 2 + at + min(size - 1, text_cells(row["title"]) + 1), line, "●", GOOD_HUE)
         spot = next((c for c in columns if c[0] == "bar"), None)
         if spot:
             self.bars("table", x + 2 + spot[2], y + 2, spot[3], entries)
@@ -8281,17 +8342,19 @@ class Dashboard:
             # Sessions copied between machines count once in the fleet total.
             total = add_rows(self.rows["daily"])
         noun = {"daily": "day", "weekly": "week", "monthly": "month", "session": "session",
-                "blocks": "block", "devices": "device"}[self.kind]
+                "blocks": "block", "devices": "device", "lifetime": "model"}[self.kind]
         for key, _heading, at, size, right in columns:
             if key == "title":
                 more = "" if len(rows) <= self.page else "  %d–%d" % (top + 1, min(len(rows), top + self.page))
                 # The label may run on until the first column that has a total.
                 stop = next((c[2] for c in columns[1:] if c[4]), inner)
                 hidden = sum(bool(r.get("removed")) for r in self.rows["devices"]) if self.kind == "devices" and not self.full else 0
-                label = "Total, " + plural(len(rows), noun) + (", %d removed" % hidden if hidden else "")
+                # The first row of the lifetime view is its total already.
+                label = plural(len(rows) - 1, noun) if self.kind == "lifetime" else (
+                    "Total, " + plural(len(rows), noun) + (", %d removed" % hidden if hidden else ""))
                 room = stop + next(c[3] for c in columns if c[2] == stop) - at - 2 - len(cell_text(total, "cost", self.money))
                 frame.text(x + 2 + at, foot, label + (more if len(label + more) <= room else ""), theme.muted, width=room)
-            elif key in ("cost", "tokens") or key in tuple(k for _, k in TOKEN_KINDS):
+            elif self.kind != "lifetime" and key in ("cost", "tokens") + tuple(k for _, k in TOKEN_KINDS):
                 frame.text(x + 2 + at, foot, cell_text(total, key, self.money), theme.strong, bold=True, width=size, right=right)
 
     def draw_side(self, x, y, width, height, row):
@@ -8488,7 +8551,7 @@ class Dashboard:
         if key in ("right", "tab", "l", "left", "backtab", "h"):
             step = 1 if key in ("right", "tab", "l") else -1
             self.switch(kinds[(kinds.index(self.kind) + step) % len(kinds)])
-        elif key in "123456" and len(key) == 1:
+        elif key in "1234567" and len(key) == 1:
             self.switch(kinds[int(key) - 1])
         elif key in ("up", "k", "down", "j"):
             self.move(-1 if key in ("up", "k") else 1)
@@ -8855,7 +8918,7 @@ def run_dashboard(cfg, kind=None, loader_class=None):
         raise SystemExit(128 + number)
 
     import signal
-    everything = [k for k, _ in Dashboard.TABS]
+    everything = list(dict.fromkeys(report_for(k) for k, _ in Dashboard.TABS))
     handlers = {number: signal.signal(number, stopped) for number in (signal.SIGTERM, signal.SIGHUP)}
     try:
         with resize_events():
@@ -8911,7 +8974,7 @@ def run_dashboard(cfg, kind=None, loader_class=None):
                     elif what == "synced":
                         board.status = "" if rest[0] else "Sync failed: " + rest[1]
                         ask(*everything)
-                    if board.status == "Loading…" and board.kind not in waiting:
+                    if board.status == "Loading…" and report_for(board.kind) not in waiting:
                         board.status = ""
                 size = window_size()
                 board.draw(size.columns, size.lines)

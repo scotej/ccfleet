@@ -70,7 +70,8 @@ below it.
   token graph is in US dollars; `--no-cost` hides it.
 - The graph fits the window. In a very small one you get only the totals.
 
-In the dashboard, `c` gives you the cumulative chart.
+In the dashboard, the Lifetime view has this chart for all models or for one, and `c`
+makes the Daily, Weekly and Monthly charts cumulative.
 
 ## Currency
 

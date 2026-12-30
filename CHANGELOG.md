@@ -7,10 +7,13 @@ Installed copies look for a new release once a day and update themselves.
 
 ## [Unreleased]
 
-## [1.12.0] - 2026-12-30
+## [1.13.0] - 2026-12-30
 
 ### Added
 
+- **Lifetime** view in the dashboard, next to Monthly: the total since the first recorded day,
+  its cumulative chart, and each model's part of it. Settings offers it as the default report
+  period. Sessions, Blocks and Devices moved to the keys `5`, `6` and `7`.
 - Retired devices can be taken off the list, from any machine: `ccfleet devices remove NAME`, or
   `d` in the dashboard's Devices view. What they used still counts in every total. A device that
   syncs again is back by itself; `ccfleet devices restore NAME` does it by hand.
@@ -19,8 +22,17 @@ Installed copies look for a new release once a day and update themselves.
 
 - The ▲ mark appears after 20 days without a sync instead of 7.
 
+### Removed
+
+- The green dot next to the current 5-hour block. The headline says that the block is still
+  running.
+
 ### Fixed
 
+- In the dashboard, a model family with a tiny share no longer shows as a stray line past the
+  end of a bar or on top of a column. Both ends of every bar are round again, and a very short
+  bar has the colour of its largest part.
+- The highlight behind the selected column could stay a few pixels off after switching views.
 - Resizing the terminal now always redraws the dashboard and graphs. Rarely, a resize was missed
   until the next key press.
 
@@ -64,7 +76,7 @@ machines together. Earlier versions were not published.
   a [skill](https://github.com/scotej/ccfleet/blob/main/skills/ccfleet/SKILL.md) for usage
   questions, and `llms.txt`.
 
-[Unreleased]: https://github.com/scotej/ccfleet/compare/v1.12.0...HEAD
-[1.12.0]: https://github.com/scotej/ccfleet/compare/v1.11.1...v1.12.0
+[Unreleased]: https://github.com/scotej/ccfleet/compare/v1.13.0...HEAD
+[1.13.0]: https://github.com/scotej/ccfleet/compare/v1.11.1...v1.13.0
 [1.11.1]: https://github.com/scotej/ccfleet/compare/v1.11.0...v1.11.1
 [1.11.0]: https://github.com/scotej/ccfleet/releases/tag/v1.11.0

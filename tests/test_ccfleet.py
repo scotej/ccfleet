@@ -347,6 +347,33 @@ class GraphTests(unittest.TestCase):
         self.assertIn('Total tokens: 12,345,678,901,234,567', text)
         self.assertGreater(text.index('Total cost:'), text.index('└'))
 
+    def test_lifetime_can_be_the_default_without_breaking_ranges_or_tables(self):
+        rows = [{'date': '2026-09-01', 'totalCost': 10, 'totalTokens': 5}]
+        default = {'reportPeriod': 'lifetime'}
+        app.validate_settings(default)
+        with self.assertRaisesRegex(ValueError, 'monthly or lifetime'):
+            app.validate_settings({'reportPeriod': 'yearly'})
+        text, calls = self.command([], [{'daily': rows}], default)
+        self.assertIn('Cumulative', text)
+        self.assertNotIn('--since', calls[0])
+        # A range asks for periods, so it must not fail on a view that was only the default.
+        text, calls = self.command(['--last', '30'], [{'daily': rows}], default)
+        self.assertNotIn('Cumulative', text)
+        self.assertIn('2026-09-01', calls[0])
+        for args in (['lifetime', '--last', '30'], ['--lifetime', '--since', '2026-09-01']):
+            with self.assertRaisesRegex(ValueError, 'Lifetime shows all history'):
+                self.command(args, [], default)
+        # Tables have no lifetime period; their menu starts at the first one instead.
+        asked = []
+        def menu(title, options, default=0, selected=None):
+            asked.append((title, [name for name, _ in options], default))
+            return 0 if len(asked) == 1 else None if title == 'Table period' else 7
+        cfg = dict(app.load_config(), dataDir='/data', **default)
+        with patch.object(app, 'load_config', return_value=cfg), patch.object(app, 'menu', side_effect=menu), \
+                patch.object(app, 'dashboard_supported', return_value=False), patch.object(app.os.path, 'isdir', return_value=True):
+            self.assertFalse(app.home_menu({'session': True}))
+        self.assertEqual(asked[1], ('Table period', ['Daily', 'Weekly', 'Monthly', 'Session', 'Blocks'], 0))
+
     def test_empty_default_window_falls_back_but_explicit_filters_do_not(self):
         rows = [{'period': '2026-01-01', 'totalCost': 100}, {'period': '2026-09-01', 'totalCost': 10}]
         text, calls = self.command([], [{'daily': []}, {'daily': rows}])
@@ -863,7 +890,7 @@ class RealEngineTests(unittest.TestCase):
             os.write(master, b'\x1b')
             expect(b'Dashboard')
             os.write(master, b'\x1b')
-            expect(b'Month')                     # narrow windows shorten the tabs
+            expect(b'Lif\x1b')                   # narrow windows shorten the tabs
             os.write(master, b'q')
             self.assertEqual(wait_for_terminal_exit(process, master), 0)
             self.assertEqual(terminal_settings(slave), original)

@@ -22,7 +22,7 @@ tokens were used in fast mode, which costs more.
 
 | Key | |
 |---|---|
-| `←` `→` `Tab` `1`–`6` | Daily, Weekly, Monthly, Sessions, Blocks, Devices |
+| `←` `→` `Tab` `1`–`7` | Daily, Weekly, Monthly, Lifetime, Sessions, Blocks, Devices |
 | `↑` `↓` `PgUp` `PgDn` `Home` `End` | move the selection |
 | `Enter` | details of the selected row, in narrower windows |
 | `t` | measure cost or tokens |
@@ -42,6 +42,9 @@ You can click tabs, bars and rows, and scroll with the wheel.
 ## Views
 
 - **Daily, Weekly, Monthly**: your usage per period. Weeks start on Monday.
+- **Lifetime**: everything since the first recorded day, and each model's part of it.
+  The chart is cumulative. Select a model to see its own curve, when you first and last
+  used it, and on how many days.
 - **Sessions**: one row per session, the most expensive first.
 - **Blocks**: Claude's 5-hour billing windows, across all machines together.
 - **Devices**: what each machine contributed and when it last synced. `▲` marks one
@@ -73,6 +76,9 @@ Each model family has its maker's colour, and each model in it a slightly differ
 shade. A model keeps its colour in every view. Makers with a black-and-white logo
 get your terminal's text colour. A colour too close to your background is made
 lighter or darker until it can be seen.
+
+A share too small to draw is left out of a bar or column. The list of models next to it
+still has it.
 
 Background and text colours come from your terminal's theme. `NO_COLOR` and the
 **Terminal color** setting are respected.
