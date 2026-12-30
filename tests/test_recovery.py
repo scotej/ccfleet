@@ -109,6 +109,27 @@ class RecoveryTests(unittest.TestCase):
         self.assertFalse(ok, text)
         self.assertIn('MISMATCH', text)
 
+    def test_doctor_leaves_out_a_session_that_grows_while_it_looks(self):
+        self.session.with_name('quiet.jsonl').write_text(line('q'))
+        self.capture()
+        looks = []
+        def count(env, agent):
+            if agent != 'claude':
+                return {}, ''
+            total = sum(json.loads(l)['message']['usage']['output_tokens'] for path in Path(env['CLAUDE_CONFIG_DIR']).rglob('*.jsonl')
+                        for l in path.read_text().splitlines())
+            looks.append(total)
+            return {'2026-12-01': (total, 1.0)}, ''
+        def busy(env, agent):
+            if not looks:                      # the agent writes before the first reading
+                with self.session.open('a') as out:
+                    out.write(line('new'))
+            return count(env, agent)
+        with patch.object(app, '_daily_map', side_effect=busy):
+            self.assertTrue(app.doctor_account([str(self.live)], '', str(self.mirror)), self.output.getvalue())
+        self.assertEqual(looks, [21, 14, 7, 7])
+        self.assertIn('1 file changed since the last sync', self.output.getvalue())
+
 
 if __name__ == '__main__':
     unittest.main()

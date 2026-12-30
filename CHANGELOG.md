@@ -7,6 +7,13 @@ Installed copies look for a new release once a day and update themselves.
 
 ## [Unreleased]
 
+## [1.11.1] - 2026-12-30
+
+### Fixed
+
+- `ccfleet doctor` no longer reports a mismatch when an agent writes to its session while the
+  check runs. Such a session is left out and counted as changed since the last sync.
+
 ## [1.11.0] - 2026-12-30
 
 The first public release. ccfleet shows what your coding agents used and cost, on all your
@@ -40,5 +47,6 @@ machines together. Earlier versions were not published.
   a [skill](https://github.com/scotej/ccfleet/blob/main/skills/ccfleet/SKILL.md) for usage
   questions, and `llms.txt`.
 
-[Unreleased]: https://github.com/scotej/ccfleet/compare/v1.11.0...HEAD
+[Unreleased]: https://github.com/scotej/ccfleet/compare/v1.11.1...HEAD
+[1.11.1]: https://github.com/scotej/ccfleet/compare/v1.11.0...v1.11.1
 [1.11.0]: https://github.com/scotej/ccfleet/releases/tag/v1.11.0

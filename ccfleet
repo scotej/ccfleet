@@ -124,7 +124,7 @@ def sudo_owner():
 
 SUDO_OWNER = sudo_owner()
 APP = "ccfleet"
-__version__ = "1.11.0"
+__version__ = "1.11.1"
 HOME = os.path.expanduser("~")
 CONFIG_PATH = os.path.join(HOME, ".config", APP, "config.json")
 STATE_PATH = os.path.join(HOME, ".local", "state", APP, "sync-state.json")
@@ -4955,6 +4955,14 @@ def doctor_zcode(zcode_dir, dev_root):
     return not bad
 
 
+def unchanged(source, entry):
+    """Is a source still what its mirror was made from?"""
+    try:
+        return entry.get("signature") == source_signature(source)
+    except OSError:
+        return False
+
+
 def doctor_account(claude_dirs, codex_dir, dev_root, zcode_dir=None):
     """Assert that every session this machine still has is mirrored exactly.
 
@@ -4976,38 +4984,39 @@ def doctor_account(claude_dirs, codex_dir, dev_root, zcode_dir=None):
         if not roots:
             info("%-7s mirrored here, but those files are not readable now (skipped)" % agent)
             continue
-        waiting, compared = 0, set()
-        with tempfile.TemporaryDirectory(prefix="ccfleet-doctor-") as temporary:
-            live, kept = os.path.join(temporary, "live"), os.path.join(temporary, "kept")
-            for side in (live, kept):
-                os.makedirs(os.path.join(side, sub_dirs[0]))
-            for root in roots:
-                for sub_dir in sub_dirs:
-                    for folder, _dirs, names in os.walk(os.path.join(root, sub_dir)):
-                        for name in names:
-                            if not name.endswith((".jsonl", ".jsonl.zst")):
-                                continue
-                            source = os.path.join(folder, name)
-                            entry = state.get(source)
-                            target = entry.get("dst", "") if isinstance(entry, dict) else ""
-                            try:
-                                same = (target.startswith(mirror + os.sep) and mirror_in_place(target, entry)
-                                        and entry.get("signature") == source_signature(source))
-                            except OSError:
-                                same = False
-                            if not same:
-                                waiting += 1
-                                continue
-                            path = os.path.relpath(target, mirror)
-                            if path in compared:
-                                continue
-                            compared.add(path)
-                            for side, original in ((live, source), (kept, target)):
-                                link = os.path.join(side, path + (".zst" if side == live and name.endswith(".zst") else ""))
-                                os.makedirs(os.path.dirname(link), exist_ok=True)
-                                link_or_copy(original, link)
-            local, lerr = _daily_map(dict(os.environ, **{key: live}), agent)
-            mir, merr = _daily_map(dict(os.environ, **{key: kept}), agent)
+        busy = set()                    # written to while being compared
+        for _attempt in range(3):
+            waiting, compared = 0, {}
+            with tempfile.TemporaryDirectory(prefix="ccfleet-doctor-") as temporary:
+                live, kept = os.path.join(temporary, "live"), os.path.join(temporary, "kept")
+                for side in (live, kept):
+                    os.makedirs(os.path.join(side, sub_dirs[0]))
+                for source in (os.path.join(folder, name) for root in roots for sub_dir in sub_dirs
+                               for folder, _dirs, names in os.walk(os.path.join(root, sub_dir)) for name in names):
+                    if not source.endswith((".jsonl", ".jsonl.zst")):
+                        continue
+                    entry = state.get(source)
+                    target = entry.get("dst", "") if isinstance(entry, dict) else ""
+                    if (source in busy or not target.startswith(mirror + os.sep) or not mirror_in_place(target, entry)
+                            or not unchanged(source, entry)):
+                        waiting += 1
+                        continue
+                    path = os.path.relpath(target, mirror)
+                    if path in compared:
+                        continue
+                    compared[path] = source, entry
+                    for side, original in ((live, source), (kept, target)):
+                        link = os.path.join(side, path + (".zst" if side == live and source.endswith(".zst") else ""))
+                        os.makedirs(os.path.dirname(link), exist_ok=True)
+                        link_or_copy(original, link)
+                local, lerr = _daily_map(dict(os.environ, **{key: live}), agent)
+                mir, merr = _daily_map(dict(os.environ, **{key: kept}), agent)
+            # An agent at work writes to its session all the time. What grew
+            # while ccusage was reading is left out, and the rest compared again.
+            grew = {source for source, entry in compared.values() if not unchanged(source, entry)}
+            if not grew or local == mir:
+                break
+            busy |= grew
         if merr or lerr:
             ok = False
             info("%-7s ccusage could not read the %s: %s" % (
