@@ -7,6 +7,14 @@ Installed copies look for a new release once a day and update themselves.
 
 ## [Unreleased]
 
+## [1.13.1] - 2026-12-31
+
+### Fixed
+
+- One notch of the mouse wheel moves the selection in the dashboard by one row. It used to be
+  three, or nine in terminals that report a notch as three events.
+- Cache write and cache read have clearly different shades in the dashboard's token bar.
+
 ## [1.13.0] - 2026-12-30
 
 ### Added
@@ -76,7 +84,8 @@ machines together. Earlier versions were not published.
   a [skill](https://github.com/scotej/ccfleet/blob/main/skills/ccfleet/SKILL.md) for usage
   questions, and `llms.txt`.
 
-[Unreleased]: https://github.com/scotej/ccfleet/compare/v1.13.0...HEAD
+[Unreleased]: https://github.com/scotej/ccfleet/compare/v1.13.1...HEAD
+[1.13.1]: https://github.com/scotej/ccfleet/compare/v1.13.0...v1.13.1
 [1.13.0]: https://github.com/scotej/ccfleet/compare/v1.11.1...v1.13.0
 [1.11.1]: https://github.com/scotej/ccfleet/compare/v1.11.0...v1.11.1
 [1.11.0]: https://github.com/scotej/ccfleet/releases/tag/v1.11.0

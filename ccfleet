@@ -124,7 +124,7 @@ def sudo_owner():
 
 SUDO_OWNER = sudo_owner()
 APP = "ccfleet"
-__version__ = "1.13.0"
+__version__ = "1.13.1"
 HOME = os.path.expanduser("~")
 CONFIG_PATH = os.path.join(HOME, ".config", APP, "config.json")
 STATE_PATH = os.path.join(HOME, ".local", "state", APP, "sync-state.json")
@@ -6955,8 +6955,9 @@ class Theme:
         self.grid = mix(self.bg, self.fg, 0.15)
         self.family = {name: self.readable(rgb or self.strong) for name, _, rgb in BRANDS}
         self.family["Other"] = self.readable(mix(self.bg, self.fg, .5))
-        # Token kinds are parts of one whole, so they are steps of plain ink.
-        self.tokens = [mix(self.panel, self.fg, amount) for amount in (.95, .68, .44, .24)]
+        # Token kinds are parts of one whole, so they are steps of plain ink. The
+        # widest step is between cache write and read: dark shades look alike.
+        self.tokens = [mix(self.panel, self.strong, amount) for amount in (1, .78, .55, .2)]
         self.models = {}
 
     def readable(self, rgb):
@@ -7758,12 +7759,15 @@ _KEY_TOKEN = re.compile(rb"\033\[<(\d+);(\d+);(\d+)([Mm])|\033\[([0-9;]*)([A-Za-
 
 
 def decode_keys(data):
-    """Keys and mouse events in a chunk of raw input."""
+    """Keys and mouse events in a chunk of raw input. Terminals send several
+    events for one notch of the wheel; those that arrive together are one."""
     out = []
     for match in _KEY_TOKEN.finditer(data):
         button, x, y, kind, args, letter, short = match.groups()
         if button is not None:
-            out.append(("mouse", int(button), int(x) - 1, int(y) - 1, kind == b"M"))
+            event = ("mouse", int(button), int(x) - 1, int(y) - 1, kind == b"M")
+            if event[1] not in (64, 65) or not out or out[-1][:2] != event[:2]:
+                out.append(event)
         elif letter or short:
             name = {b"A": "up", b"B": "down", b"C": "right", b"D": "left", b"H": "home", b"F": "end",
                     b"Z": "backtab"}.get(letter or short)
@@ -8183,7 +8187,7 @@ class Dashboard:
                 for i in range(cols):
                     # The last period a column covers, so the newest is always there.
                     value = values[max(0, -(-(i + 1) * len(values) // cols) - 1)]
-                    self.stack(left + i, top + lines - 1, value / peak * span * 8, [(1, theme.tokens[1], "")])
+                    self.stack(left + i, top + lines - 1, value / peak * span * 8, [(1, theme.soft, "")])
                 return
             thick = max(1, min(6, int(slot) - (1 if slot >= 2 else 0)))
             for i, (_, row) in enumerate(points):
@@ -8530,7 +8534,7 @@ class Dashboard:
         if isinstance(key, tuple):
             _, button, x, y, down = key
             if button in (64, 65):
-                self.move(-3 if button == 64 else 3)
+                self.move(-1 if button == 64 else 1)
             elif button == 0 and down:
                 for left, top, width, height, (what, value) in self.targets:
                     if left <= x < left + width and top <= y < top + height:
@@ -8991,6 +8995,12 @@ def run_dashboard(cfg, kind=None, loader_class=None):
                     chunk = os.read(keyboard, 4096)
                     if not chunk:
                         raise EOFError
+                    # The events of one notch of the wheel may take more than one read.
+                    while re.search(rb"\033\[<6[45];", chunk) and len(chunk) < 4096 and _select.select([keyboard], [], [], .005)[0]:
+                        more = os.read(keyboard, 4096)
+                        if not more:
+                            break
+                        chunk += more
                     data += chunk
                     # An unfinished escape sequence waits for the rest of it.
                     split = re.search(rb"\033(?:\[[<0-9;]*|O)?$", data)

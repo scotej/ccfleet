@@ -354,6 +354,15 @@ class DashboardTests(unittest.TestCase):
             self.assertEqual(len(shades), 6)
             self.assertLess(max(abs(a - b) for shade in shades for a, b in zip(shade, base)), 75)
 
+    def test_token_kinds_can_be_told_apart_on_every_background(self):
+        for background, text in (((11, 14, 20), (191, 189, 182)), ((0, 0, 0), (255, 255, 255)), ((0, 43, 54), (131, 148, 150)),
+                                 ((250, 250, 250), (92, 97, 102)), ((255, 255, 255), (0, 0, 0)), (None, None)):
+            theme = app.Theme(background, text)
+            steps = [app.contrast(a, b) for a, b in zip(theme.tokens, theme.tokens[1:])]
+            self.assertGreater(min(steps), 1.4, (background, steps))
+            self.assertGreater(steps[-1], 2, 'cache write and cache read')
+            self.assertGreater(app.contrast(theme.tokens[-1], theme.panel), 1.3)
+
     def test_headline_follows_the_selection(self):
         screen = Screen()
         self.assertTrue(screen.board.story()[1].startswith('AUD so far today, '), screen.board.story())
@@ -375,7 +384,14 @@ class DashboardTests(unittest.TestCase):
     def test_keys_mouse_and_wide_text(self):
         self.assertEqual(app.decode_keys(b'\033[A\033OBj\r\t\033[Z\033[5~\x03'), ['up', 'down', 'j', 'enter', 'tab', 'backtab', 'pageup', '\x03'])
         self.assertEqual(app.decode_keys(b'\033[<0;5;3M\033[<65;1;1M'), [('mouse', 0, 4, 2, True), ('mouse', 65, 0, 0, True)])
+        notch = b'\033[<65;9;9M' * 3                         # what Ghostty sends for one
+        self.assertEqual(app.decode_keys(notch + b'\033[<64;9;9M' + b'j' + notch),
+                         [('mouse', 65, 8, 8, True), ('mouse', 64, 8, 8, True), 'j', ('mouse', 65, 8, 8, True)])
+        self.assertEqual(len(app.decode_keys(b'\033[<0;5;3M\033[<0;5;3m' * 2)), 4, 'clicks all count')
         screen = Screen()
+        for event in app.decode_keys(notch):
+            screen.board.press(event)
+        self.assertEqual(screen.board.selected['daily'], 1)
         screen.draw(150, 44)
         x, y, _w, _h, target = next(t for t in screen.board.targets if t[4] == ('tab', 'monthly'))
         screen.board.press(('mouse', 0, x + 1, y, True))
