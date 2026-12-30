@@ -1,0 +1,89 @@
+name: Tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  unit:
+    name: ${{ matrix.os }}, Python ${{ matrix.python }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:                            # the oldest and the newest Python
+          - {os: ubuntu-22.04, python: "3.9"}
+          - {os: ubuntu-latest, python: "3.14"}
+          - {os: macos-latest, python: "3.9"}
+          - {os: macos-latest, python: "3.14"}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Install the report engine and zstd
+        run: |
+          npm install --prefix "$RUNNER_TEMP/ccusage" --ignore-scripts --no-audit --no-fund ccusage@20.1.6
+          echo "$RUNNER_TEMP/ccusage/node_modules/.bin" >> "$GITHUB_PATH"
+          if ! command -v zstd >/dev/null; then sudo apt-get install -y zstd || brew install zstd; fi
+      - name: Unit tests
+        run: python tests/run.py
+      - name: Tests leave nothing behind
+        run: test -z "$(git status --porcelain)" || { git status; exit 1; }
+
+  install:
+    name: Clean install on ${{ matrix.image }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        # The oldest supported Python, a small server image without bash, and a
+        # current one.
+        image: ["python:3.9-slim", "alpine:latest", "ubuntu:latest"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install, set up without GitHub, sync, look, uninstall
+        env:
+          IMAGE: ${{ matrix.image }}
+        run: docker run --rm -v "$PWD:/src:ro" "$IMAGE" sh /src/tests/clean_install.sh
+
+  windows:
+    name: Windows smoke test
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.14"
+      - name: Set up, sync and report on one computer
+        env:
+          PYTHONUTF8: "1"
+        run: python tests/windows_smoke.py
+
+  shell:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: shellcheck install.sh tests/clean_install.sh
+      - name: Names that every system can check out, and links that lead somewhere
+        run: python3 tests/check_repo.py

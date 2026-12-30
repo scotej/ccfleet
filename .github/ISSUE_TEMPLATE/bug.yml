@@ -1,0 +1,60 @@
+name: Bug report
+description: Something fails, looks wrong or counts wrong
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Please look at [Troubleshooting](https://github.com/scotej/ccfleet/blob/main/docs/troubleshooting.md) first.
+        Do not report security problems here: use a [private report](https://github.com/scotej/ccfleet/security/advisories/new).
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What you did, what you saw, and what you expected. Include the exact command and message.
+    validations:
+      required: true
+  - type: textarea
+    id: status
+    attributes:
+      label: Output of ccfleet status --json
+      description: |
+        **This is public. Take out private names first:** host names, device names, folder paths and the name of your data repo.
+        This removes most of them. Read what is left before you paste it, above all `problems`, `held` and `lastPushFailure`:
+
+        `ccfleet status --json | jq 'del(.deviceId, .repo, .dataDir, .health.log, .devices[].deviceId, .devices[].deviceName, .devices[].hostname, .devices[].account, .devices[].collectedBy)'`
+
+        If the command does not work, paste the output of `ccfleet version` or the error.
+      render: json
+    validations:
+      required: true
+  - type: dropdown
+    id: system
+    attributes:
+      label: System
+      options:
+        - macOS
+        - Linux
+        - WSL
+        - Windows
+        - Other
+    validations:
+      required: true
+  - type: input
+    id: terminal
+    attributes:
+      label: Terminal
+      description: For problems with the dashboard. The program and the size of the window, and whether you use tmux or SSH.
+      placeholder: Ghostty, 160x45, over SSH
+  - type: textarea
+    id: numbers
+    attributes:
+      label: For wrong numbers
+      description: The output of `ccfleet doctor`, without paths and device names, and the number you expected and where it comes from.
+  - type: checkboxes
+    id: private
+    attributes:
+      label: Before you post
+      options:
+        - label: I removed host names, device names, project names, paths and repo names that I want to keep private.
+          required: true

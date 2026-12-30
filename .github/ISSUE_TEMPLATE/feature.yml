@@ -1,0 +1,28 @@
+name: Feature request
+description: Something ccfleet should do
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What do you want to do?
+      description: The situation and what is missing, rather than only the solution.
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: How could it work?
+      description: A command, a setting, a view. Leave it empty if you have no idea yet.
+  - type: textarea
+    id: now
+    attributes:
+      label: What do you do now instead?
+  - type: checkboxes
+    id: fit
+    attributes:
+      label: Good to know
+      description: ccfleet copies only billing fields, and leaves counting and pricing to ccusage. A new price or a wrong count usually belongs in [ccusage](https://github.com/ccusage/ccusage).
+      options:
+        - label: I looked for an existing issue about this.
+          required: true

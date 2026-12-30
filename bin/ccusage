@@ -1,0 +1,8 @@
+#!/usr/bin/env python3
+"""Fleet launcher; keep the installed ccusage engine elsewhere on PATH."""
+import os
+import runpy
+
+launcher = os.path.realpath(__file__)
+os.environ['CCFLEET_LAUNCHER'] = launcher
+runpy.run_path(os.path.join(os.path.dirname(os.path.dirname(launcher)), 'ccfleet'), run_name='__main__')

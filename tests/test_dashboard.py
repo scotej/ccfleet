@@ -1,0 +1,369 @@
+import base64
+import datetime
+import importlib.machinery
+import importlib.util
+import io
+import json
+import os
+import pathlib
+import re
+import select
+import signal
+import stat
+import sys
+import tempfile
+import time
+import unittest
+import zlib
+from unittest.mock import patch
+
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+loader = importlib.machinery.SourceFileLoader('ccfleet_dashboard', str(ROOT / 'ccfleet'))
+spec = importlib.util.spec_from_loader(loader.name, loader)
+app = importlib.util.module_from_spec(spec)
+loader.exec_module(app)
+
+NOW = datetime.datetime(2026, 12, 30, 20, 20, tzinfo=datetime.timezone(datetime.timedelta(hours=11)))
+KINDS = [kind for kind, _ in app.Dashboard.TABS]
+IMAGE = re.compile(rb'\033_Ga=T,([^;]*);([^\033]*)\033\\((?:\033_Gm=[01];[^\033]*\033\\)*)')
+
+
+def model(name, cost, tokens, **more):
+    return dict({'modelName': name, 'cost': cost, 'inputTokens': tokens, 'outputTokens': 0,
+                 'cacheCreationTokens': 0, 'cacheReadTokens': 0}, **more)
+
+
+def record(day, *models):
+    return {'period': day, 'agent': 'all', 'modelBreakdowns': list(models), 'modelsUsed': [m['modelName'] for m in models],
+            'totalCost': sum(m['cost'] for m in models), 'totalTokens': sum(m['inputTokens'] for m in models),
+            'inputTokens': sum(m['inputTokens'] for m in models), 'outputTokens': 0,
+            'cacheCreationTokens': 0, 'cacheReadTokens': 0}
+
+
+def documents(days=40):
+    mix = lambda i: (model('claude-opus-5-6', 10.0 + i, 1000000 * (i + 1)),
+                     model('gpt-6.3-astra', 5.0, 500000, tierBreakdowns=[
+                         {'tier': 'fast', 'inputTokens': 250000}, {'tier': 'standard', 'inputTokens': 250000}]),
+                     model('GLM-5.4', 1.0, 90000))
+    first = datetime.date(2026, 12, 30)
+    daily = [record((first - datetime.timedelta(days=i)).isoformat(), *mix(i)) for i in range(days) if i != 3]
+    sessions = [dict(record('01a2%04d-aaaa-bbbb' % i, *mix(i)[:1]), agent='claude',
+                     metadata={'lastActivity': '2026-12-%02dT03:00:00.000Z' % (1 + i % 28)}) for i in range(60)]
+    blocks = [{'id': str(i), 'startTime': '2026-12-%02dT05:00:00.000Z' % (i + 1), 'endTime': '2026-12-%02dT10:00:00.000Z' % (i + 1),
+               'isActive': i == 24, 'isGap': i == 5, 'costUSD': 3.0 + i, 'models': ['<synthetic>', 'claude-opus-5-6'],
+               'totalTokens': 100, 'tokenCounts': {'inputTokens': 40, 'cacheReadInputTokens': 60},
+               'burnRate': {'costPerHour': 9} if i == 24 else None,
+               'projection': {'totalCost': 30} if i == 24 else None} for i in range(25)]
+    return {'daily': {'daily': daily}, 'weekly': {'weekly': [record('2026-12-28', *mix(1)), record('2026-12-14', *mix(2))]},
+            'monthly': {'monthly': [record('2026-12', *mix(1)), record('2026-10', *mix(2))]},
+            'session': {'session': sessions}, 'blocks': {'blocks': blocks}}
+
+
+class Screen:
+    """Collects painter output and checks every picture as a terminal would."""
+
+    def __init__(self, pixels=True, depth=24, theme=None):
+        self.chunks = []
+        self.painter = app.Painter(theme or app.Theme((11, 14, 20), (191, 189, 182)), depth, (9, 18) if pixels else None,
+                                   write=lambda data: (self.chunks.append(bytes(data)), len(data))[1])
+        self.board = app.Dashboard(self.painter, money=app.DisplayCurrency('AUD', 1.5), now=NOW)
+        for kind, document in documents().items():
+            self.board.rows[kind] = app.report_rows(document, kind, NOW)
+        device = app.add_rows(self.board.rows['daily'])
+        self.board.rows['devices'] = [dict(device, title=name, long=name, stale=old, synced='9d ago', used='1 Dec', platform='Linux',
+                                           version='1.0', facts=[('Last sync', 'x')]) for name, old in (('one', False), ('two', True))]
+
+    def draw(self, cols, lines):
+        self.chunks.clear()
+        self.board.draw(cols, lines)
+        return b''.join(self.chunks)
+
+    def text(self):
+        return [''.join(char for char, _ in row) for row in self.painter.frame.cells]
+
+
+class DashboardTests(unittest.TestCase):
+    def setUp(self):
+        self.addCleanup(setattr, app, 'COLOR', app.COLOR)
+        app.COLOR = True
+
+    def test_every_view_fits_every_window_with_and_without_graphics(self):
+        for pixels in (True, False):
+            screen = Screen(pixels)
+            for cols, lines in ((200, 60), (150, 44), (100, 34), (80, 24), (60, 18), (40, 12), (36, 10), (20, 5)):
+                for kind in KINDS:
+                    for extra in ('', 'c', 't', 'x', '?'):
+                        with self.subTest(pixels=pixels, size=(cols, lines), kind=kind, key=extra):
+                            screen.board.switch(kind)
+                            if extra:
+                                screen.board.press(extra)
+                            sent = screen.draw(cols, lines)
+                            self.assertEqual({app.text_cells(line) for line in screen.text()}, {cols})
+                            for spec in screen.painter.wanted.values():
+                                x, y, w, h = spec[:4]
+                                self.assertTrue(x >= 0 and y >= 0 and x + w <= cols and y + h <= lines, spec[:5])
+                            for head, start, rest in IMAGE.findall(sent):
+                                keys = dict(part.split(b'=') for part in head.split(b','))
+                                data = start + b''.join(re.findall(rb';([^\033]*)', rest))
+                                self.assertEqual(len(zlib.decompress(base64.b64decode(data))), int(keys[b's']) * int(keys[b'v']) * 4)
+                            self.assertEqual(b'\033_Ga=T' in sent, pixels and cols >= 36 and lines >= 10 and b'\033_Ga=T' in sent)
+                            if extra == '?':
+                                screen.board.help = False
+                            elif extra:
+                                screen.board.press(extra)
+
+    def test_columns_span_the_full_width_without_touching(self):
+        for kind in KINDS:
+            for full, width in ((f, w) for f in (True, False) for w in (30, 50, 76, 96, 140, 220)):
+                columns = app.fit_columns(app.sheet_columns(kind, 'AUD', full), width)
+                with self.subTest(kind=kind, width=width):
+                    self.assertTrue({'title', 'cost'} <= {c[0] for c in columns})
+                    for left, right in zip(columns, columns[1:]):
+                        self.assertGreaterEqual(right[2] - left[2] - left[3], 2)
+                    if width >= 76:
+                        self.assertEqual(columns[-1][2] + columns[-1][3], width)
+
+    def test_repeat_frame_sends_nothing_and_moving_leaves_the_chart_alone(self):
+        screen = Screen()
+        self.assertIn(b'a=T', screen.draw(150, 44))
+        self.assertEqual(screen.draw(150, 44), b'\033[?2026h\033[0m\033[?2026l')
+        marks = screen.painter.sent['marks'][0]
+        screen.board.press('down')
+        moved = screen.draw(150, 44)
+        self.assertNotIn(b'i=%d,' % marks, moved)
+        self.assertIn(b'a=p', moved)
+        self.assertLess(len(moved), 60000)
+
+    def test_totals_filters_and_fast_share_come_from_the_same_rows(self):
+        screen = Screen()
+        rows = screen.board.view('daily')
+        total = app.add_rows(rows)
+        self.assertAlmostEqual(total['cost'], sum(r['totalCost'] for r in documents()['daily']['daily']))
+        self.assertAlmostEqual(sum(part[0] for part in app.bar_parts(total, 'cost', screen.painter.theme)), total['cost'])
+        astra = next(m for m in total['models'] if m['name'] == 'gpt-6.3-astra')
+        self.assertEqual(astra['fast'] * 2, astra['tokens'])
+        for name in ('Claude', 'GPT', 'GLM', None):
+            screen.board.press('f')
+            self.assertEqual(screen.board.family, name)
+            screen.draw(150, 44)
+        self.assertAlmostEqual(app.add_rows([app.only_family(r, 'GPT') for r in rows])['cost'], 5.0 * len(rows))
+        self.assertIn('50% fast', '\n'.join(screen.text()))
+
+    def test_scale_covers_the_data_with_plain_steps_and_little_waste(self):
+        for lines in range(1, 24):
+            for top in (0, .004, .7, 1, 3.3, 9.99, 10, 99, 551, 999.99, 1000.5, 4034, 66104, 3.1e9):
+                step, ticks = app.Dashboard.scale_for(top, lines)
+                self.assertGreaterEqual(step * ticks * (1 + 1e-9), top, (top, lines))
+                self.assertGreaterEqual(lines // ticks, 1, (top, lines))
+                if lines >= 6 and top:
+                    self.assertGreater(top / (step * ticks) * (lines // ticks * ticks) / lines, .6, (top, lines, step, ticks))
+
+    def test_idle_days_keep_their_place_in_the_chart(self):
+        screen = Screen()
+        points = screen.board.points(screen.board.view('daily'))
+        self.assertEqual(len(points), 40)
+        self.assertEqual([i for i, (row, _) in enumerate(points) if row is None], [36])
+        days = [row['day'] for _, row in points]
+        self.assertEqual(days, sorted(days))
+
+    def test_blocks_skip_gaps_and_take_their_family_from_a_known_model(self):
+        rows = app.report_rows(documents()['blocks'], 'blocks', NOW)
+        self.assertEqual((len(rows), rows[0]['live'], rows[0]['family'], rows[0]['tokens']), (24, True, 'Claude', 100))
+        self.assertEqual(rows[0]['facts'], [('Spending per hour', 9), ('On course for', 30)])
+
+    def test_character_chart_shows_the_smaller_part_of_a_stack(self):
+        screen = Screen(pixels=False)
+        frame = screen.painter.begin(4, 6)
+        screen.board.stack(1, 5, 12, [(6, (1, 1, 1), 'a'), (4, (2, 2, 2), 'b')])
+        seen = {colour for row in frame.cells for _, style in row for colour in style[:2] if colour}
+        self.assertEqual(seen, {(1, 1, 1), (2, 2, 2)})
+
+    def test_families_keep_their_brand_and_siblings_stay_close(self):
+        dark, light = app.Theme((11, 14, 20), (191, 189, 182)), app.Theme((250, 250, 250), (92, 97, 102))
+        for name, family in (('claude-opus-5-6', 'Claude'), ('gpt-6.3-astra', 'GPT'), ('codex-auto-review', 'GPT'), ('gemini-3-pro', 'Gemini'),
+                             ('grok-5', 'Grok'), ('GLM-5.4', 'GLM'), ('deepseek/deepseek-v4', 'DeepSeek'), ('moonshotai/kimi-k3', 'Kimi'),
+                             ('qwen3-coder', 'Qwen'), ('MiniMax-M3', 'MiniMax'), ('mistral-large', 'Mistral'), ('vendor/free-model', 'Other')):
+            self.assertEqual(app.model_family(name), family, name)
+        self.assertEqual(dark.family['Claude'], (217, 119, 87))
+        for theme in (dark, light):
+            for colour in theme.family.values():
+                self.assertGreaterEqual(app.contrast(colour, theme.panel), 2.9)
+            base = theme.model('claude-opus-5-6')
+            shades = {theme.model(n) for n in ('claude-opus-5-6', 'claude-opus-5-5', 'claude-sonnet-5-6', 'claude-haiku-5-5', 'claude-fable-5-2', 'claude-mythos-5-2')}
+            self.assertEqual(len(shades), 6)
+            self.assertLess(max(abs(a - b) for shade in shades for a, b in zip(shade, base)), 75)
+
+    def test_headline_follows_the_selection(self):
+        screen = Screen()
+        self.assertTrue(screen.board.story()[1].startswith('AUD so far today, '), screen.board.story())
+        screen.board.press('down')
+        screen.draw(150, 44)
+        self.assertTrue(screen.board.story()[1].startswith('AUD yesterday'), screen.board.story())
+        for kind, words in (('monthly', 'so far in December'), ('session', 'in one session'), ('blocks', 'so far in this 5-hour block'), ('devices', 'from one, synced')):
+            screen.board.switch(kind)
+            screen.draw(150, 44)
+            self.assertIn(words, screen.board.story()[1])
+
+    def test_names_and_counts_read_naturally(self):
+        for name, title in (('claude-opus-5-6', 'Opus 5.6'), ('claude-haiku-4-5-20251001', 'Haiku 4.5'), ('gpt-6.3-astra', 'GPT-6.3 Astra'),
+                            ('GLM-5.4', 'GLM-5.4'), ('claude-mythos-5-2 / claude-fable-5-2', 'Mythos 5.2 / Fable 5.2'), ('bad\033[31m', 'Bad[31m')):
+            self.assertEqual(app.model_title(name), title)
+        for value, text in ((0, '0'), (4567, '4,567'), (123456, '123K'), (999999, '1.00M'), (12345678, '12.3M'), (12345678901, '12.3B')):
+            self.assertEqual(app.short_count(value), text)
+
+    def test_keys_mouse_and_wide_text(self):
+        self.assertEqual(app.decode_keys(b'\033[A\033OBj\r\t\033[Z\033[5~\x03'), ['up', 'down', 'j', 'enter', 'tab', 'backtab', 'pageup', '\x03'])
+        self.assertEqual(app.decode_keys(b'\033[<0;5;3M\033[<65;1;1M'), [('mouse', 0, 4, 2, True), ('mouse', 65, 0, 0, True)])
+        screen = Screen()
+        screen.draw(150, 44)
+        x, y, _w, _h, target = next(t for t in screen.board.targets if t[4] == ('tab', 'monthly'))
+        screen.board.press(('mouse', 0, x + 1, y, True))
+        self.assertEqual(screen.board.kind, 'monthly')
+        self.assertEqual(app.clip_text('日本語テキスト', 6), '日本…')
+        frame = app.Frame(8, 1)
+        frame.text(0, 0, '日本x')
+        self.assertEqual([c for c, _ in frame.cells[0]][:5], ['日', '', '本', '', 'x'])
+
+    def test_currency_follows_the_region_and_only_changes_with_a_rate(self):
+        for locale, code in (('en_AU.UTF-8', 'AUD'), ('de_DE', 'EUR'), ('zh-Hans_CN', 'CNY'), ('en_US.UTF-8', 'USD'), ('C.UTF-8', 'USD'), ('', 'USD')):
+            with patch.object(app.sys, 'platform', 'linux'), patch.dict(os.environ, {'LC_ALL': '', 'LC_MONETARY': '', 'LANG': locale}):
+                self.assertEqual(app.local_currency(), code, locale)
+        with tempfile.TemporaryDirectory() as folder, patch.object(app, 'CONFIG_PATH', folder + '/config.json'), \
+                patch.object(app, 'FX_PATH', folder + '/rates.json'):
+            app.write_json(app.CONFIG_PATH, {'deviceId': 'x'})
+            cfg = {'currency': 'USD'}
+            with patch.object(app, 'urlopen', side_effect=OSError('offline')):
+                self.assertIn('No exchange rate for AUD', app.use_currency(cfg, 'AUD'))
+            self.assertEqual(cfg['currency'], 'USD')
+            answer = io.BytesIO(json.dumps({'base': 'USD', 'quote': 'AUD', 'rate': 1.5, 'date': '2026-12-30'}).encode())
+            with patch.object(app, 'urlopen', return_value=answer):
+                self.assertEqual(app.use_currency(cfg, 'AUD'), '')
+            self.assertEqual(app.read_json(app.CONFIG_PATH), {'deviceId': 'x', 'currency': 'AUD', 'exchangeRate': None})
+        self.assertEqual(Screen().board.press('$'), 'currency')
+
+    def test_help_and_quit_are_always_on_screen(self):
+        for pixels in (True, False):
+            for cols, lines in ((200, 50), (100, 30), (80, 24), (60, 18), (44, 14)):
+                screen = Screen(pixels)
+                screen.draw(cols, lines)
+                foot = screen.text()[-1]
+                self.assertIn('all keys', foot, (cols, lines))
+                self.assertIn('quit', foot, (cols, lines))
+                screen.board.press('?')
+                screen.draw(cols, lines)
+                self.assertIn('close or quit', ' '.join(screen.text()), (cols, lines))
+        plain = Screen(pixels=False, depth=0)
+        plain.draw(100, 30)
+        self.assertNotIn('●', plain.text()[-1], 'colour dots mean nothing without colour')
+        plain.board.press('?')
+        plain.draw(100, 30)
+        self.assertIn('┌', ''.join(plain.text()))
+
+    def test_no_usage_says_where_it_looked_and_the_demo_says_it_is_one(self):
+        screen = Screen()
+        screen.board.rows = {kind: [] for kind in KINDS}
+        screen.board.empty = ['Claude Code  nothing in ~/.claude/projects']
+        screen.board.label = 'demo, made-up usage'
+        for kind in KINDS:
+            screen.board.switch(kind)
+            screen.draw(120, 40)
+            text = '\n'.join(screen.text())
+            self.assertIn('nothing in ~/.claude/projects', text)
+            self.assertIn('made-up', text)
+
+    def test_terminal_answers_choose_theme_and_graphics(self):
+        answers = (b'\033]10;rgb:5c5c/6161/6666\033\\\033]11;rgb:fafa/fafa/fafa\007\033[6;36;17t\033_Gi=7099;OK\033\\\033[?62c')
+        with patch.object(app, 'ask_terminal', return_value=answers):
+            theme, cell = app.probe_terminal(0)
+        self.assertEqual((theme.dark, theme.paint, cell), (False, False, (17, 36)))
+        with patch.object(app, 'ask_terminal', return_value=b'\033[?62c'):
+            theme, cell = app.probe_terminal(0)
+        self.assertEqual((theme.paint, cell), (True, None))
+
+    def test_printed_reports_only_change_on_a_colour_terminal(self):
+        document = documents()['daily']
+        with patch.object(app, 'dashboard_supported', return_value=False):
+            self.assertIsNone(app.printed_sheet(document, ['daily'], app.DisplayCurrency(), False, {}))
+        lines = app.render_sheet(document, 'daily', app.DisplayCurrency('AUD', 1.5), app.Theme((0, 0, 0), (200, 200, 200)), 24, 120, True, now=NOW)
+        plain = [re.sub(r'\033\[[0-9;]*m', '', line) for line in lines]
+        self.assertTrue(all(len(line) <= 118 for line in plain))
+        self.assertIn('Opus 5.6', '\n'.join(plain))
+        self.assertIn(app.DisplayCurrency('AUD', 1.5).format(sum(r['totalCost'] for r in document['daily']))[4:], plain[-1])
+
+    def test_one_device_never_collects_its_neighbour(self):
+        env = {'CLAUDE_CONFIG_DIR': '/d/devices/laptop/claude,/d/devices/laptop.guest/claude', 'CODEX_HOME': '/d/devices/laptop.guest/codex'}
+        with tempfile.TemporaryDirectory() as home, patch.object(app, 'HOME', home):
+            narrowed = app.one_device_env(env, '/d', 'laptop')
+        self.assertEqual(narrowed['CLAUDE_CONFIG_DIR'], '/d/devices/laptop/claude')
+        self.assertTrue(narrowed['CODEX_HOME'].endswith('empty'))
+
+    @unittest.skipIf(os.name == 'nt', 'needs a POSIX terminal')
+    def test_the_real_program_draws_resizes_and_restores_the_terminal(self):
+        import fcntl
+        import pty
+        import struct
+        import termios
+        with tempfile.TemporaryDirectory() as home:
+            data = pathlib.Path(home, 'data')
+            (data / '.git').mkdir(parents=True)
+            (data / 'devices/one/claude/projects').mkdir(parents=True)
+            (data / 'devices/one/meta.json').write_text(json.dumps({'lastSync': '2026-12-01T00:00:00Z'}))
+            pathlib.Path(home, '.config/ccfleet').mkdir(parents=True)
+            pathlib.Path(home, '.config/ccfleet/config.json').write_text(json.dumps(
+                {'dataDir': str(data), 'deviceId': 'one', 'edition': 'full', 'autoPull': False, 'currency': 'USD'}))
+            pathlib.Path(home, 'reports.json').write_text(json.dumps(documents()))
+            engine = pathlib.Path(home, 'ccusage')
+            engine.write_text('#!%s\nimport json, sys\nif "--version" in sys.argv: print("ccusage 20.1.6"); sys.exit()\n'
+                              'print(json.dumps(json.load(open(%r))[sys.argv[1]]))\n' % (sys.executable, home + '/reports.json'))
+            engine.chmod(engine.stat().st_mode | stat.S_IXUSR)
+            pid, fd = pty.fork()
+            if not pid:
+                try:
+                    time.sleep(.2)
+                    os.execve(sys.executable, [sys.executable, str(ROOT / 'ccfleet')], dict(
+                        os.environ, HOME=home, TERM='xterm-ghostty', COLORTERM='truecolor', CCFLEET_CCUSAGE=str(engine)))
+                finally:
+                    os._exit(127)
+            self.addCleanup(os.close, fd)
+            fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack('HHHH', 40, 140, 1260, 720))
+            before = termios.tcgetattr(fd)
+            output, status = b'', None
+
+            def read_until(wanted, seconds=20):
+                nonlocal output
+                start, until = len(output), time.monotonic() + seconds
+                while time.monotonic() < until and not wanted(output[start:]):
+                    if select.select([fd], [], [], .05)[0]:
+                        try:
+                            chunk = os.read(fd, 65536)
+                        except OSError:
+                            break
+                        output += chunk
+                        if b'\033[c' in chunk:
+                            os.write(fd, b'\033]11;rgb:0b/0e/14\033\\\033]10;rgb:bf/bd/b6\033\\\033[6;18;9t\033_Gi=7099;OK\033\\\033[?62c')
+                return wanted(output[start:])
+            try:
+                self.assertTrue(read_until(lambda new: b'Opus 5.6' in new and b'a=T' in new), output[-2000:])
+                fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack('HHHH', 30, 100, 900, 540))
+                os.kill(pid, signal.SIGWINCH)
+                self.assertTrue(read_until(lambda new: b'\033[2J' in new and b'a=T' in new), output[-2000:])
+                os.write(fd, b'q')
+                self.assertTrue(read_until(lambda new: b'\033[?1049l' in new), output[-2000:])
+                until = time.monotonic() + 10
+                while status is None and time.monotonic() < until:
+                    read_until(lambda new: False, .05)          # macOS drains before it exits
+                    done, code = os.waitpid(pid, os.WNOHANG)
+                    status = code if done else None
+                self.assertEqual(status, 0, output[-2000:])
+                self.assertIn(b'\033[?1000l', output)
+                after = termios.tcgetattr(fd)
+                pending = getattr(termios, 'PENDIN', 0)
+                self.assertEqual(before[3] & ~pending, after[3] & ~pending)
+            finally:
+                if status is None:
+                    os.kill(pid, signal.SIGKILL)
+                    os.waitpid(pid, 0)
+
+
+if __name__ == '__main__':
+    unittest.main()

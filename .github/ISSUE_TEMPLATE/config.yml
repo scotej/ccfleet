@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Security problem
+    url: https://github.com/scotej/ccfleet/security/advisories/new
+    about: Report it privately. Only the maintainer sees it.
+  - name: Documentation
+    url: https://github.com/scotej/ccfleet/blob/main/docs/README.md
+    about: Setup, reports, syncing, privacy and troubleshooting.

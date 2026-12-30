@@ -1,0 +1,35 @@
+# ccfleet
+
+> ccfleet shows what a developer's coding agents (Claude Code, Codex and ZCode) used and cost, across all their machines, in one terminal dashboard. It is one Python 3.9+ file without dependencies. Each machine copies only the billing fields of its sessions into a private GitHub repo that the user owns, and ccusage does all counting and pricing.
+
+- Try it with made-up data: `ccfleet demo`
+- Install: `curl -fsSL https://raw.githubusercontent.com/scotej/ccfleet/main/install.sh | sh`
+- Set up without questions: `ccfleet setup --yes --repo OWNER/NAME --device NAME --sync hourly`, or `--local` instead of `--repo` for one computer without GitHub
+- Machine-readable output: `ccfleet status --json`, `ccfleet devices --json`, and `--json` on every report, such as `ccfleet weekly --json`
+
+Agents that install ccfleet for someone should read "For agents" first. It says which steps need the user's consent.
+
+## Agents
+
+- [For agents](https://raw.githubusercontent.com/scotej/ccfleet/main/docs/agents.md): install, set up, check and remove ccfleet without prompts; exit codes; how to read `status --json`; what needs consent
+- [The ccfleet skill](https://raw.githubusercontent.com/scotej/ccfleet/main/skills/ccfleet/SKILL.md): answer questions about usage and cost with the `--json` commands, with the shape of their output
+
+## Docs
+
+- [Overview](https://raw.githubusercontent.com/scotej/ccfleet/main/docs/README.md): which page answers what
+- [Setup](https://raw.githubusercontent.com/scotej/ccfleet/main/docs/setup.md): the first and the next machine, full and lite, other git hosts, removal
+- [Dashboard](https://raw.githubusercontent.com/scotej/ccfleet/main/docs/dashboard.md): the views, the keys and the colours
+- [Reports](https://raw.githubusercontent.com/scotej/ccfleet/main/docs/reports.md): tables, JSON, graphs, currency and saved reports
+- [Syncing](https://raw.githubusercontent.com/scotej/ccfleet/main/docs/syncing.md): syncs and captures, the schedule, deleted sessions, being offline
+- [Privacy](https://raw.githubusercontent.com/scotej/ccfleet/main/docs/privacy.md): what is copied, what never is, and which servers are contacted
+- [Configuration](https://raw.githubusercontent.com/scotej/ccfleet/main/docs/configuration.md): every setting, environment variable and file
+- [Accuracy](https://raw.githubusercontent.com/scotej/ccfleet/main/docs/accuracy.md): who counts, how to check it, and what can be missing
+- [Codex account history](https://raw.githubusercontent.com/scotej/ccfleet/main/docs/codex-account.md): the token totals of a Codex account, separate from the reports
+- [Shared machines](https://raw.githubusercontent.com/scotej/ccfleet/main/docs/shared-machines.md): counting several accounts on one computer
+- [Updating](https://raw.githubusercontent.com/scotej/ccfleet/main/docs/updating.md): automatic updates, how to stop them, running your own build
+- [Troubleshooting](https://raw.githubusercontent.com/scotej/ccfleet/main/docs/troubleshooting.md): messages and what to do about them
+
+## Optional
+
+- [AGENTS.md](https://raw.githubusercontent.com/scotej/ccfleet/main/AGENTS.md): for changing ccfleet itself: invariants, the data format, tests and releases
+- [Changelog](https://raw.githubusercontent.com/scotej/ccfleet/main/CHANGELOG.md): what changed in each release
