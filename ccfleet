@@ -300,7 +300,7 @@ def restore_ownership():
 
 
 def git(args, cwd, check=True, quiet=True):
-    proc = subprocess.run(["git"] + args, cwd=cwd, text=True,
+    proc = subprocess.run(["git"] + args, cwd=cwd, text=True, stdin=subprocess.DEVNULL,
                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                           **as_owner())
     if check and proc.returncode != 0:
@@ -2962,7 +2962,7 @@ def ccusage_version():
         return _ENGINE_VERSION[1]
     try:
         p = subprocess.run([exe, "--version"], text=True,
-                           stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=10, **as_owner())
+                           stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=10, **as_owner())
         version = p.stdout.strip().split()[-1] if not p.returncode and p.stdout.strip() else "unknown"
         if stamp and not p.returncode and version != "unknown":
             _ENGINE_VERSION = (stamp, version, time.monotonic())
@@ -3648,10 +3648,15 @@ def report_json(env, args, display_labels=None):
 
 
 def run_report_json(env, args, display_labels=None):
-    """Run one ccusage report and parse it. Returns (document, error-text)."""
+    """Run one ccusage report and parse it. Returns (document, error-text).
+
+    It gets no keyboard: installed with npm, ccusage runs in Node.js, which on
+    exit resets a terminal to how it found it. Behind the dashboard that is raw
+    mode, and the shell would be stuck with it.
+    """
     exe = which_ccusage()
     with priced_report(env, args, display_labels) as (priced_env, priced_args):
-        p = subprocess.run([exe] + priced_args + ["--json"], env=priced_env, text=True,
+        p = subprocess.run([exe] + priced_args + ["--json"], env=priced_env, text=True, stdin=subprocess.DEVNULL,
                            stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     if p.returncode:
         return {}, (p.stderr or p.stdout or "ccusage exited with status %s" % p.returncode).strip()
@@ -3813,7 +3818,7 @@ def cmd_snapshot(argv):
         exe = which_ccusage()
         with priced_report(env, args) as (priced_env, priced_args):
             effective, _ = native_report_config(priced_env, priced_args)
-            proc = subprocess.run([exe] + priced_args + ["--json"], env=priced_env,
+            proc = subprocess.run([exe] + priced_args + ["--json"], env=priced_env, stdin=subprocess.DEVNULL,
                                   capture_output=True, text=True)
             if proc.returncode:
                 raise ValueError("ccusage could not create the report: " + proc.stderr.strip())

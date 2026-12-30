@@ -313,8 +313,8 @@ class DashboardTests(unittest.TestCase):
                 {'dataDir': str(data), 'deviceId': 'one', 'edition': 'full', 'autoPull': False, 'currency': 'USD'}))
             pathlib.Path(home, 'reports.json').write_text(json.dumps(documents()))
             engine = pathlib.Path(home, 'ccusage')
-            engine.write_text('#!%s\nimport json, sys\nif "--version" in sys.argv: print("ccusage 20.1.6"); sys.exit()\n'
-                              'print(json.dumps(json.load(open(%r))[sys.argv[1]]))\n' % (sys.executable, home + '/reports.json'))
+            engine.write_text('#!%s\nimport json, sys\nif sys.stdin.isatty(): open(%r, "w").close()\nif "--version" in sys.argv: print("ccusage 20.1.6"); sys.exit()\n'
+                              'print(json.dumps(json.load(open(%r))[sys.argv[1]]))\n' % (sys.executable, home + '/had-a-keyboard', home + '/reports.json'))
             engine.chmod(engine.stat().st_mode | stat.S_IXUSR)
             pid, fd = pty.fork()
             if not pid:
@@ -356,6 +356,7 @@ class DashboardTests(unittest.TestCase):
                     status = code if done else None
                 self.assertEqual(status, 0, output[-2000:])
                 self.assertIn(b'\033[?1000l', output)
+                self.assertFalse(os.path.exists(home + '/had-a-keyboard'), 'a report could leave the terminal in raw mode')
                 after = termios.tcgetattr(fd)
                 pending = getattr(termios, 'PENDIN', 0)
                 self.assertEqual(before[3] & ~pending, after[3] & ~pending)

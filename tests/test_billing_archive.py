@@ -197,6 +197,7 @@ class BillingArchiveTests(unittest.TestCase):
         updated = records()
         updated[4]['payload']['usage']['output_tokens'] = 200
         self.src.write_bytes(app.mirror_bytes(updated))
+        os.utime(str(self.src), (1, 1))         # same size, and perhaps the same clock tick
         self.mirror()
         requests = [r for r in app.read_mirror(str(self.dst)) if r['type'] == 'token_usage_record']
         self.assertEqual(len(requests), 1)
