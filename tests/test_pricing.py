@@ -355,6 +355,8 @@ class MythosPricingTests(unittest.TestCase):
         self.record('claude-mythos-5-4')
         # Same byte count and restored mtime must still be caught by ctime.
         os.utime(self.source, ns=(old.st_atime_ns, old.st_mtime_ns))
+        while self.source.stat().st_ctime_ns == old.st_ctime_ns:      # Linux clocks files in ticks of 4 ms
+            os.utime(self.source, ns=(old.st_atime_ns, old.st_mtime_ns))
         other = self.project / 'other.jsonl'
         other.write_bytes(self.source.read_bytes().replace(b'5-4', b'5-5'))
         self.assertEqual(app.mythos_models(self.env), {'claude-mythos-5-4', 'claude-mythos-5-5'})

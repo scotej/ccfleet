@@ -72,6 +72,8 @@ class ReportCacheTests(unittest.TestCase):
         before = self.source.stat()
         self.source.write_text('{"tokens":2}\n')  # Same length and restored mtime.
         os.utime(self.source, ns=(before.st_atime_ns, before.st_mtime_ns))
+        while self.source.stat().st_ctime_ns == before.st_ctime_ns:      # Linux clocks files in ticks of 4 ms
+            os.utime(self.source, ns=(before.st_atime_ns, before.st_mtime_ns))
         self.report()
         archive = self.root / 'codex' / 'archived_sessions' / 'old.jsonl'
         archive.parent.mkdir()
