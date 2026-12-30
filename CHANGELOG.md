@@ -19,6 +19,11 @@ Installed copies look for a new release once a day and update themselves.
 
 - The ▲ mark appears after 20 days without a sync instead of 7.
 
+### Fixed
+
+- Resizing the terminal now always redraws the dashboard and graphs. Rarely, a resize was missed
+  until the next key press.
+
 ## [1.11.1] - 2026-12-30
 
 ### Fixed

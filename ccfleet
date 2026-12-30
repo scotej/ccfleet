@@ -5434,17 +5434,16 @@ def resize_events(enabled=True):
     os.set_blocking(write_fd, False)
     previous_fd = _RESIZE_FD
     previous_handler = signal.getsignal(signal.SIGWINCH)
-    def resized(_signum, _frame):
-        try:
-            os.write(write_fd, b'r')
-        except OSError:
-            pass
+    # The interpreter itself writes to the pipe. A Python handler would only run
+    # after a select() that had just begun, which then waits for a key instead.
+    previous_wakeup = signal.set_wakeup_fd(write_fd, warn_on_full_buffer=False)
     try:
-        signal.signal(signal.SIGWINCH, resized)
+        signal.signal(signal.SIGWINCH, lambda _signum, _frame: None)
         _RESIZE_FD = read_fd
         yield True
     finally:
         signal.signal(signal.SIGWINCH, previous_handler)
+        signal.set_wakeup_fd(previous_wakeup)
         _RESIZE_FD = previous_fd
         os.close(read_fd)
         os.close(write_fd)
@@ -8329,6 +8328,10 @@ class Dashboard:
 
         # Help and quit stay whenever anything does; the rest as room allows.
         keys = list(self.KEYS)
+        if self.kind == "devices":              # its own key instead of the filter, which does nothing here
+            rows = self.view() or []
+            gone = rows and rows[min(self.selected.get("devices", 0), len(rows) - 1)].get("removed")
+            keys[2] = ("d", "restore" if gone else "remove")
         names = [self.family] if self.family else families_in(self.rows.get("daily") or [], self.metric)
         names = names if self.painter.depth else []      # dots without colour say nothing
         while len(keys) > 2 and room(keys) + legend(names[:3]) > width:

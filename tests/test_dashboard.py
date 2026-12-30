@@ -271,6 +271,18 @@ class DashboardTests(unittest.TestCase):
             self.assertIn('nothing in ~/.claude/projects', text)
             self.assertIn('made-up', text)
 
+    @unittest.skipUnless(os.name == 'posix', 'SIGWINCH is POSIX-only')
+    def test_a_resize_wakes_the_key_read_before_python_handles_the_signal(self):
+        before = signal.getsignal(signal.SIGWINCH)
+        with app.resize_events():
+            # Stands for a handler that has not had its turn yet: select() has just begun.
+            signal.signal(signal.SIGWINCH, lambda *_: None)
+            os.kill(os.getpid(), signal.SIGWINCH)
+            self.assertEqual(select.select([app._RESIZE_FD], [], [], 5)[0], [app._RESIZE_FD])
+        self.assertEqual(signal.getsignal(signal.SIGWINCH), before)
+        previous = signal.set_wakeup_fd(-1)
+        self.assertEqual(previous, -1, 'nothing is left behind')
+
     def test_removing_a_device_takes_two_presses_and_keeps_the_total(self):
         screen = Screen()
         board = screen.board
@@ -279,6 +291,7 @@ class DashboardTests(unittest.TestCase):
         screen.draw(140, 40)
         self.assertIsNone(board.press('d'))
         self.assertIn('machine you are on', board.status)
+        self.assertIn('d remove', screen.text()[-1])
         board.press('down')
         screen.draw(140, 40)
         self.assertIsNone(board.press('d'))
