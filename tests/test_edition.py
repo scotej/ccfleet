@@ -383,6 +383,21 @@ class LiteDeviceTests(unittest.TestCase):
         self.assertEqual(json.loads(self.git('show', 'main:devices/server/removed.json', cwd=self.hub))['server2']['number'], 8)
         self.assertIn('laptop, server, server.guest', self.run_ccfleet('devices', 'remove', 'nobody').stdout)
 
+    def test_nothing_is_claimed_that_could_not_be_checked(self):
+        self.join('--full')
+        away = self.root / 'away.git'
+        self.hub.rename(away)                       # offline
+        done = self.run_ccfleet('devices', 'restore', 'laptop')
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn('on the list here already, and the other machines could not be asked', done.stdout)
+        done = self.run_ccfleet('devices', 'remove', 'laptop')
+        self.assertEqual(done.returncode, 0, done.stdout)
+        self.assertIn('Other machines will see it after the next sync', done.stdout)
+        away.rename(self.hub)
+        self.assertIn('restored laptop', self.run_ccfleet('devices', 'restore', 'laptop').stdout)
+        self.assertEqual(json.loads(self.git('show', 'main:devices/server/removed.json', cwd=self.hub))['laptop']['number'], 2)
+        self.assertEqual(self.run_ccfleet('devices', 'restore', 'laptop').returncode, 0, 'checked, and so already')
+
     def test_running_setup_again_keeps_the_schedule(self):
         self.join('--full')
         self.assertIn('by hand', self.run_ccfleet('setup', '--yes').stdout)

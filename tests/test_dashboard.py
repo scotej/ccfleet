@@ -295,11 +295,13 @@ class DashboardTests(unittest.TestCase):
         board.press('down')
         screen.draw(140, 40)
         self.assertIsNone(board.press('d'))
-        self.assertIn('again removes two', board.status)
+        self.assertIsNone(board.press('d'), 'two presses at once: the question was not on the screen yet')
+        screen.draw(140, 40)
+        self.assertIn('d again removes two; its usage still counts', screen.text()[-1])
         board.press('up')
-        self.assertEqual(board.status, '', 'any other key calls it off')
         board.press('down')
-        board.press('d')
+        self.assertIsNone(board.press('d'), 'any other key calls it off')
+        screen.draw(140, 40)
         self.assertEqual((board.press('d'), board.chosen), ('device', ('two', True)))
         before = [line for line in screen.text() if 'Total, 2 devices' in line][0].split()[-2:]
         board.rows['devices'][1]['removed'] = True
@@ -320,8 +322,10 @@ class DashboardTests(unittest.TestCase):
                 board.switch('devices')
                 board.press('down')
                 board.press('d')
-                screen.draw(cols, lines)
-                self.assertIn('d again removes two', screen.text()[-1])
+                for news in ('Syncing this device…', '', 'Removed another'):    # what the loader says meanwhile
+                    board.status = news
+                    screen.draw(cols, lines)
+                    self.assertIn('d again removes two', screen.text()[-1])
                 self.assertEqual(board.press('d'), 'device')
                 board.status = 'Removed two'
                 screen.draw(cols, lines)
@@ -334,6 +338,7 @@ class DashboardTests(unittest.TestCase):
                 self.assertIn('q quit', screen.text()[-1], 'loading does not hide them')
         board.press('down')
         board.press('d')
+        screen.draw(80, 24)
         screen.draw(30, 8)
         self.assertIsNone(board.press('d'), 'too small to show anything')
 
@@ -342,9 +347,13 @@ class DashboardTests(unittest.TestCase):
         screen.board.switch('devices')
         screen.board.rows['devices'][1]['removed'] = True
         screen.board.press('x')
-        for cols in (60, 80, 140):
+        for cols in (36, 44, 60, 80, 140):
             screen.draw(cols, 30)
-            self.assertTrue([line for line in screen.text() if 'two' in line and 'removed' in line], cols)
+            self.assertTrue([line for line in screen.text() if '× two' in line and ('removed' in line or cols < 44)], cols)
+        screen.board.press('down')
+        screen.board.press('enter')
+        screen.draw(80, 24)
+        self.assertTrue([line for line in screen.text() if 'Status' in line and 'removed' in line])
 
     def test_every_key_works_in_the_demo(self):
         screen = Screen()

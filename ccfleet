@@ -5259,16 +5259,20 @@ def removed_devices(data, everywhere=False):
     return {d for d, note in notes.items() if metas.get(d, {}).get("lastSync") == note.get("lastSync")}
 
 
-def mark_devices(cfg, data, devices, removed, fetch=True):
+def mark_devices(cfg, data, devices, removed, pull=None):
     """Take devices off every machine's list, or put them back. Returns "" when
-    the others know, else why they will only hear of it with the next sync."""
+    the others know, else why they will only hear of it with the next sync.
+    `pull` is the result of pull_fleet, if that was done just now."""
     me = cfg["deviceId"]
     shared = cfg.get("autoPush", True) and has_remote(data)
     with file_lock(sync_lock_path()):
-        if shared and fetch:
-            pull_fleet(data)                    # best effort: what the others decided, and who synced
+        if shared and pull is None:
+            pull = pull_fleet(data)             # best effort: what the others decided, and who synced
         gone = removed_devices(data, everywhere=True)
         devices = [d for d in devices if (d in gone) != removed]
+        if not devices and pull is not None and pull.returncode:
+            raise ValueError("Nothing changed: %s the list here already, and the other machines could not be asked. "
+                             "Try again when online." % ("off" if removed else "on"))
         if devices:
             written, metas = device_files(data, REMOVED_FILE, everywhere=True), device_files(data, "meta.json", everywhere=True)
             newest, notes = removal_notes(written), dict(written.get(me, {}))
@@ -5291,9 +5295,10 @@ def mark_devices(cfg, data, devices, removed, fetch=True):
 
 def change_device_list(cfg, data, names, removed):
     """`devices remove` and `devices restore`."""
+    pull = None
     if names and cfg.get("autoPush", True) and has_remote(data):
         with file_lock(sync_lock_path()):
-            pull_fleet(data)                    # a name may be new, or no longer the only one
+            pull = pull_fleet(data)             # a name may be new, or no longer the only one
     known, metas = known_devices(data), device_files(data, "meta.json", everywhere=True)
     shown = {d: plain_text(cfg.get("deviceName", d) if d == cfg["deviceId"] else metas.get(d, {}).get("deviceName", d)) for d in known}
     # `devices/<id>`, the folder in the repo, names exactly one device.
@@ -5313,7 +5318,7 @@ def change_device_list(cfg, data, names, removed):
         if found[0] == cfg["deviceId"] and removed:
             raise ValueError("%s is this machine. Remove it from another one, or run `%s uninstall` here." % (exact[found[0]], APP))
         chosen += [d for d in found if d not in chosen]
-    problem = mark_devices(cfg, data, chosen, removed, fetch=False)
+    problem = mark_devices(cfg, data, chosen, removed, pull)
     info("%s %s. %s" % ("removed" if removed else "restored", ", ".join(exact[d] for d in chosen),
                         "Its usage stays in every total." if removed and len(chosen) == 1 else
                         "Their usage stays in every total." if removed else "Back on the list."))
@@ -7610,8 +7615,8 @@ def cell_text(row, key, money):
         return money.format(row["cost"]).split(" ", 1)[1]
     if key in ("tokens",) + tuple(k for _, k in TOKEN_KINDS):
         return short_count(row[key])
-    if key == "synced" and row.get("removed"):
-        return "removed"
+    if row.get("removed") and key in ("title", "synced"):       # narrow windows have only the title
+        return "× " + row["title"] if key == "title" else "removed"
     return str(row.get(key, ""))
 
 
@@ -7753,6 +7758,7 @@ class Dashboard:
         self.status, self.stale, self.full, self.targets, self.page = "", 0, False, [], 10
         self.label, self.empty = "", ()
         self.asked, self.chosen = None, None    # a device to remove: named once, then confirmed
+        self.drawn = False                      # that question is on the screen
         self.below = False                      # the status is at the foot of the window
 
     # ---- data ------------------------------------------------------------ #
@@ -7865,9 +7871,8 @@ class Dashboard:
     # ---- the picture ----------------------------------------------------- #
     def draw(self, cols, lines):
         frame = self.painter.begin(cols, lines)
-        self.targets = []
+        self.targets, self.drawn = [], False
         if cols < 36 or lines < 10:
-            self.asked = None                   # never act on a question nobody could read
             frame.text(1, lines // 2, "Make the window larger to see your usage.", self.painter.theme.soft)
             return self.painter.finish()
         edge = 2 if cols >= 90 else 1
@@ -7920,10 +7925,10 @@ class Dashboard:
             x += size + (1 if width >= 70 else 0)
             if kind == "devices" and self.stale:
                 frame.text(x, y, "▲", WARNING_HUE)
-        # A question, or news that would be cut short up here, is for the foot.
-        # "Loading…" is not worth the keys: the empty view says the same.
+        # News that would be cut short up here is for the foot. "Loading…" is
+        # not worth the keys: the empty view says the same.
         fits = text_cells(self.status) <= end - x - 5
-        self.below = self.asked is not None or not fits and self.status not in ("", "Loading…")
+        self.below = not fits and self.status not in ("", "Loading…")
         status = self.status if fits and not self.below else ""
         note = status or self.label or (self.problems[0] if self.problems else "")
         if note and end - x >= 16:
@@ -8299,7 +8304,7 @@ class Dashboard:
         frame.text(left, line, format(int(row["tokens"]), ",") + " tokens", theme.muted, width=inner)
         frame.text(left, line, self.spend(row["cost"]), theme.muted, width=inner, right=True)
         line += 2
-        for label, value in row.get("facts", ()):
+        for label, value in ([("Status", "removed from the list")] if row.get("removed") else []) + list(row.get("facts", ())):
             if line < end:
                 frame.text(left, line, label, theme.muted, width=inner)
                 value = value if isinstance(value, str) else self.spend(value)
@@ -8364,8 +8369,13 @@ class Dashboard:
     def draw_footer(self, x, y, width):
         theme, frame = self.painter.theme, self.painter.frame
         at, end = x + 1, x + width - 1
+        if self.asked:                          # not a status, which a finished sync would replace
+            title = next((r["title"] for r in self.rows.get("devices") or [] if r["folder"] == self.asked), self.asked)
+            frame.text(at, y, clip_text("d again removes %s; its usage still counts" % title, width - 2), theme.strong, bold=True)
+            self.drawn = True
+            return
         if self.below:
-            frame.text(at, y, clip_text(self.status, width - 2), theme.strong, bold=self.asked is not None)
+            frame.text(at, y, clip_text(self.status, width - 2), theme.strong)
             return
 
         def room(keys):
@@ -8445,7 +8455,7 @@ class Dashboard:
             self.chosen = (row["folder"], True)
             return "device"
         else:
-            self.asked, self.status = row["folder"], "d again removes %s; its usage still counts" % row["title"]
+            self.asked, self.drawn = row["folder"], False
         return None
 
     def switch(self, kind):
@@ -8470,7 +8480,7 @@ class Dashboard:
         if self.help:
             self.help = False
             return None if key != "\x03" else "quit"
-        asked, self.asked = self.asked, None
+        asked, self.asked = self.asked if self.drawn else None, None    # nobody agreed to what was not shown
         if not self.status.endswith("…"):       # read by now, unless it is still going on
             self.status = ""
         if key == "d":

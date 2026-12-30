@@ -95,6 +95,7 @@ class ReportCacheTests(unittest.TestCase):
         self.env['TZ'] = 'Australia/Melbourne'
         self.report()
         self.engine.write_text('engine-v2')
+        os.utime(self.engine, (1, 1))           # same size, and perhaps the same clock tick
         self.report()
         self.prices.write_text('{"changed":true}')
         self.report()
@@ -203,6 +204,7 @@ class LightweightInterfaceTests(unittest.TestCase):
                 self.assertEqual(app.ccusage_version(), '20.0.48')
                 self.assertEqual(run.call_count, 1)
                 engine.write_text('v2')
+                os.utime(engine, (1, 1))        # same size, and perhaps the same clock tick
                 run.return_value.stdout = 'ccusage 20.0.49'
                 self.assertEqual(app.ccusage_version(), '20.0.49')
                 self.assertEqual(run.call_count, 2)
